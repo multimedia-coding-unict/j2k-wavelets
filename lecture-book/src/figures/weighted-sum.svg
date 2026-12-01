@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="220" viewBox="0 0 760 220">
+  <title>Adding a detail coefficient to a coarse approximation</title>
+  <desc>The dashed approximation is 2φ(t) + 4φ(t − 1). The solid curve adds 4ψ(t), raising the midpoint from 3 to 6 and lowering the adjacent coarse values by 1. Dots mark the reconstructed samples.</desc>
+  <rect x="1" y="1" width="758" height="218" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <g fill="none" stroke="#e2e8f0">
+    <path d="M74 42H570 M74 86H570 M74 130H570"/>
+    <path d="M102 32V174 M180 32V174 M258 32V174 M336 32V174 M414 32V174 M492 32V174 M570 32V174"/>
+  </g>
+  <path d="M74 32V174H580" fill="none" stroke="#64748b"/>
+  <path d="M102 174L258 130L414 86L570 174" fill="none" stroke="#1864ab" stroke-width="2.5" stroke-dasharray="7 5"/>
+  <path d="M102 174L258 152L336 42L414 108L570 174" fill="none" stroke="#a64415" stroke-width="3" stroke-linejoin="round"/>
+  <g fill="#a64415">
+    <circle cx="102" cy="174" r="4"/>
+    <circle cx="180" cy="163" r="4"/>
+    <circle cx="258" cy="152" r="4"/>
+    <circle cx="336" cy="42" r="4"/>
+    <circle cx="414" cy="108" r="4"/>
+    <circle cx="492" cy="141" r="4"/>
+    <circle cx="570" cy="174" r="4"/>
+  </g>
+  <path d="M472 46H508" stroke="#1864ab" stroke-width="2.5" stroke-dasharray="7 5"/>
+  <path d="M472 70H508" stroke="#a64415" stroke-width="3"/>
+  <g font-family="system-ui, sans-serif" font-size="15" fill="#27364a">
+    <text x="19" y="22">Value</text>
+    <text x="518" y="51">Approximation only</text>
+    <text x="518" y="75">Approximation + detail</text>
+    <g text-anchor="end">
+      <text x="63" y="47">6</text>
+      <text x="63" y="91">4</text>
+      <text x="63" y="135">2</text>
+      <text x="63" y="179">0</text>
+    </g>
+    <g text-anchor="middle">
+      <text x="102" y="197">−1</text>
+      <text x="258" y="197">0</text>
+      <text x="336" y="197">½</text>
+      <text x="414" y="197">1</text>
+      <text x="570" y="197">2</text>
+    </g>
+    <text x="596" y="197">t</text>
+  </g>
+</svg>

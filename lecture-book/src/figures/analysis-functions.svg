@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="226" viewBox="0 0 760 226">
+  <title>Numerical approximations of the analysis scaling function and wavelet</title>
+  <desc>Seven cascade iterations from a unit-area tent, sampled every 1/32 in t. The two panels have different vertical scales.</desc>
+  <rect x="1" y="1" width="758" height="224" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <g fill="none" stroke="#e2e8f0">
+    <path d="M58 46H342 M58 94H342 M58 190H342 M430 41H718 M430 86H718 M430 176H718"/>
+    <path d="M72 34V193 M136 34V193 M264 34V193 M328 34V193 M455 34V193 M575 34V193 M615 34V193 M695 34V193"/>
+  </g>
+  <path d="M58 142H342 M200 34V193 M430 131H718 M535 34V193" fill="none" stroke="#64748b"/>
+  <!-- Each curve is symmetric, so the left half is a reflection of the right. -->
+  <g fill="none" stroke-linejoin="round" stroke-width="2.25">
+    <g stroke="#1864ab">
+      <path id="scaling-half" d="M200 34L
+        202,86.8 204,101.2 206,98.8 208,115.4 210,110.3 212,109.6 214,117.6 216,131.1
+        218,121.9 220,121.5 222,123.9 224,120.6 226,126.9 228,128.5 230,131 232,139 234,133.8
+        236,132.9 238,134.9 240,135.6 242,135.5 244,137.5 246,136.4 248,129.6 250,139.1 252,144
+        254,143.8 256,142.4 258,150.5 260,149.5 262,157.2 264,184 266,158 268,151.2 270,152.7
+        272,144.6 274,147.8 276,148.4 278,145 280,139.4 282,143.5 284,143.7 286,143 288,145.4
+        290,141.7 292,141.5 294,139.8 296,133 298,139.4 300,141 302,140.5 304,142.4 306,141.6
+        308,141.3 310,142.2 312,143.9 314,142.3 316,142 318,142.1 320,141.6 322,142 324,142.1
+        326,142 328,142 H342"/>
+      <use href="#scaling-half" transform="translate(400) scale(-1 1)"/>
+    </g>
+    <g stroke="#a64415">
+      <path id="wavelet-half" d="M575 37.2L
+        577.5,100.3 580,113.4 582.5,108.1 585,128.9 587.5,119.1 590,118.6 592.5,125.6 595,132.9
+        597.5,129.8 600,133.6 602.5,134.8 605,126.1 607.5,142.4 610,139.7 612.5,148.4 615,191 617.5,149.5
+        620,141 622.5,145.2 625,132.8 627.5,138.4 630,139.8 632.5,134.9 635,126.3 637.5,133.2 640,133.2
+        642.5,132 645,136 647.5,130.4 650,130.6 652.5,128.7 655,117.9 657.5,128.1 660,130.2 662.5,129
+        665,131.8 667.5,130.5 670,129.9 672.5,131.2 675,133.8 677.5,131.3 680,130.9 682.5,131.2 685,130.4
+        687.5,131 690,131.1 692.5,131 695,131 H720"/>
+      <use href="#wavelet-half" transform="translate(1150) scale(-1 1)"/>
+    </g>
+  </g>
+  <g font-family="system-ui, sans-serif" font-size="15" fill="#27364a">
+    <g text-anchor="middle">
+      <text x="200" y="25" font-size="18" font-weight="600">Analysis scaling function</text>
+      <text x="575" y="25" font-size="18" font-weight="600">Analysis wavelet</text>
+      <text x="72" y="210">−2</text>
+      <text x="136" y="210">−1</text>
+      <text x="200" y="210">0</text>
+      <text x="264" y="210">1</text>
+      <text x="328" y="210">2</text>
+      <text x="455" y="210">−1</text>
+      <text x="535" y="210">0</text>
+      <text x="575" y="210">½</text>
+      <text x="615" y="210">1</text>
+      <text x="695" y="210">2</text>
+    </g>
+    <g text-anchor="end">
+      <text x="48" y="51">4</text>
+      <text x="48" y="99">2</text>
+      <text x="48" y="147">0</text>
+      <text x="48" y="195">−2</text>
+      <text x="420" y="46">12</text>
+      <text x="420" y="91">6</text>
+      <text x="420" y="136">0</text>
+      <text x="420" y="181">−6</text>
+    </g>
+    <text x="346" y="210">t</text>
+    <text x="719" y="210">t</text>
+  </g>
+</svg>

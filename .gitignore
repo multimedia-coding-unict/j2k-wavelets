@@ -37,6 +37,7 @@ reasonix.toml
 *.pfx
 
 # Local dependencies, build outputs, and caches
+/lecture-book/book/
 node_modules/
 .venv*/
 .pytest_cache/

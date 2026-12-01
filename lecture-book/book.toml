@@ -1,0 +1,12 @@
+[book]
+title = "The reversible 5/3 wavelet in JPEG 2000"
+description = "From prediction and update to wavelet functions and multiscale images."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+additional-css = ["impl-ref.css"]
+mathjax-support = true

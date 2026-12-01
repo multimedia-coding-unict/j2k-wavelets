@@ -1,3 +1,27 @@
+# J2K wavelets lecture
+
+> **This is a teaching fork of [frames-sg/j2k](https://github.com/frames-sg/j2k)**
+> for a lecture on the reversible 5/3 wavelet in JPEG 2000.
+
+## Lecture notes
+
+The [lecture book](lecture-book/src/SUMMARY.md) uses formulas and plots to
+connect the 5/3 lifting steps, the scaling and wavelet functions, and the
+multiscale image pyramid.
+
+With [mdBook](https://rust-lang.github.io/mdBook/) installed, preview the slides
+at `http://localhost:3000`:
+
+```bash
+mdbook serve lecture-book
+```
+
+`mdbook build lecture-book` writes the static site to `lecture-book/book/`.
+The [Pages workflow](.github/workflows/pages.yml) publishes the slides when
+the fork's GitHub Pages source is set to **GitHub Actions**.
+
+## About J2K
+
 <div align="center">
   <img src="docs/assets/favicon.svg" alt="The J2K logo" height="120"/>
   <br /><br />

@@ -1,4 +1,25 @@
-# J2K
+# J2K wavelets lecture
+
+This is a teaching fork of [frames-sg/j2k](https://github.com/frames-sg/j2k)
+for a lecture on the JPEG 2000 encoder's wavelet implementations.
+
+## Lecture book
+
+- The slides live in [`lecture-book/src/`](lecture-book/src/). Use
+  `mdbook serve lecture-book` to preview them and `mdbook build lecture-book`
+  to build them. `lecture-book/book/` is generated and gitignored.
+- Keep slides short enough to project. Use ASCII diagrams in fenced code
+  blocks and retain the default mdBook theme with `impl-ref.css` for code
+  references.
+- Put source citations in `<details class="impl-ref" open>` blocks with an
+  `Implementation reference` summary. Leave a blank line after the summary
+  and before `</details>` so mdBook renders the Markdown. Link to the upstream
+  revision that matches the cited code.
+- The CPU forward transform lives in `crates/j2k-native/src/j2c/fdwt.rs`
+  and `crates/j2k-native/src/j2c/fdwt/`. Check the actual encoder call sites
+  when describing which path runs.
+
+## About J2K
 
 J2K is a JPEG 2000 and HTJ2K codec for Rust, with a JPEG codec, a
 JPEG-to-HTJ2K transcoder, optional CUDA and Metal backends, and Python, C, and

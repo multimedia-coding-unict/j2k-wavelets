@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="253" viewBox="0 0 760 253">
+  <title>Two levels of the reversible 5/3 transform on a synthetic house</title>
+  <desc>Four panels show the original, the packed pyramid, a reconstruction from LL₂ alone, and a reconstruction with the level-2 details added. Gray is zero in the detail bands, orange is negative and blue is positive.</desc>
+  <rect x="1" y="1" width="758" height="251" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <!-- The raster contains four 32 × 32 arrays separated by four white pixels.
+       The pyramid uses column lifting then row lifting at each level, with
+       symmetric extension. Grayscale is rounded to 16 shades for display. -->
+  <image x="12.5" y="38" width="735" height="168" image-rendering="pixelated"
+    href="data:image/png;base64,
+      iVBORw0KGgoAAAANSUhEUgAAAIwAAAAgCAMAAAD3wGCZAAAARVBMVEUAAAAREREiIiIzMzNERERVVVVmZmZ3d3eIiIiZmZmqqqq7
+      u7vMzMzd3d3u7u7///+qRiHieUbvrpHV2+KXxONMkcUYZKvgFL9mAAADfUlEQVR42u2X63LjIAyFM665GGMMNvD+j7pHgGPwJU12
+      utM/q+k4ScvA16MjoTy+vokZsb1f19Uv6znqNe/scxePdzfpEoxfwrL8NkzHZwYYb6ONfmNwvwQjZjN3X95FF0IoCADzq7+G6Sj+
+      EUw3qnEYOu+c98FuLC7a1V7CdN2J5idhuOCySwDObiyrC+4Spu97xljfv4bBqv41jLmD4brAZGWIZV2XcAUDFC6k4Kx/AdP1nPM+
+      iXgHY4y5gOElUEwobbIJNEn6LHFpYbA1VBFSjUry+l8/qSfGcRQEvjM/jixEI6VsNqH+Umqo9BkXM8u62AsYLtU0ayVYRdPCdD1T
+      +IUiDQXrrmBMjgsY76ylBhMgScKJJJC3a7THNGH7QelpnsahzlQL0wvgzgAexA2M2eIEg/6StAnWxlBgoE08wUAKyKL1ZMykKVPs
+      CibrgoOAM8hLGGMqmgYG/SWEGLyHPD6GHcYf05RSpMsu06Tk86AaJumSlsyTrtY8rlhA0yqzLDFaGIT6jPM7DJVVDUMWGLShz+mh
+      B74Vyw7z1CXjaMB0BxjTRqsMVVFcPFWTCwkmJM8kDzcwVEcTHTXRLuPANwtX6gml5/2kCTV1UMaYGxraJAQ0fusC/OvdEm4vSvQO
+      mHfUE0JTwJ9b5e7AfJyRwWcqzaw2mxcYo07RlvbLqGAgzDgmELwqNVDvS7dDBTPA2881eDdsFt6U+RkYJobEoFQiSYFuc4CRzzPy
+      ikEVZ13B4F5hfwPTZZh0Bj0kxRmGyYpDounJv4FxrmWwJ5geMJQbMNBDXMHQRbDDCNwHAjDnNLGMcQNjI25s63cWa2HpMwx8gv+W
+      HvQir2DG1HkF3C5SZ/oYBve0i7bSxdLPQRkOGHiWQ/z8vIEZJaqMIWGS8dcwlwZOM8MSXMWCxNk7GL4Jcw/DCCan9EOYPL/sNEWU
+      ZrhqYDDRSDLoHQzHUVym2lYfwiBBJdIA80wQWuE9TC6p92C6j9KU55fawOn7wYWBCwxYdHLzCUbqA4z6GAZXdkMS1jVUpZ3mKGxP
+      WjyVoTSVmaasofFYUElzDuuK3GvSTIh48G+iUcbH2HyFC/m7E61JEzjNvlIUGNDkDzTw9fX4KsqSYvPnWZ/BvOjAJDtL2/P6oPSJ
+      /lTD3MVbMA4BTRymGnw5SI04bGnaDPzOPj8C85Yy/2H+IcwfseeiJtOABVYAAAAASUVORK5CYII="/>
+  <path d="M285.5 38V206 M201.5 122H369.5 M243.5 38V122 M201.5 80H285.5"
+    fill="none" stroke="#536078" stroke-width="1.25"/>
+  <g font-family="system-ui, sans-serif" font-size="16" fill="#27364a">
+    <g text-anchor="middle" font-weight="600">
+      <text x="96.5" y="26">Original</text>
+      <text x="285.5" y="26">5/3 coefficient pyramid</text>
+      <text x="474.5" y="26">LL₂ only</text>
+      <text x="663.5" y="26">LL₂ + level-2 details</text>
+    </g>
+    <text x="187" y="235">Detail sign:</text>
+    <rect x="286" y="222" width="16" height="16" rx="2" fill="#aa4621"/>
+    <text x="310" y="235">negative</text>
+    <rect x="394" y="222" width="16" height="16" rx="2" fill="#d5dbe2"/>
+    <text x="418" y="235">zero</text>
+    <rect x="472" y="222" width="16" height="16" rx="2" fill="#1864ab"/>
+    <text x="496" y="235">positive</text>
+  </g>
+</svg>
