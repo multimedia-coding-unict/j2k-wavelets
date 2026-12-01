@@ -102,7 +102,7 @@ pub(in crate::j2c::encode::single_tile) fn build_single_tile_plan(
         step_sizes,
         quant_params,
         component_step_sizes,
-        reversible_exponents_may_grow: true,
+        reversible_exponents_may_grow: request.options.reversible_quantization(),
         roi_plans,
         roi_component_shifts,
         cb_width: geometry.cb_width,

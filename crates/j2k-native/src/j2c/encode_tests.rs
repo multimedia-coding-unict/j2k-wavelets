@@ -1183,6 +1183,148 @@ fn test_encode_lossy() {
     assert!(result.is_ok());
 }
 
+fn reversible_deadzone_roundtrip(
+    use_ht_block_coding: bool,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> (Vec<u8>, Vec<u8>) {
+    let pixels = gradient_u8(width, height);
+    let codestream = encode(
+        &pixels,
+        width,
+        height,
+        1,
+        8,
+        false,
+        &EncodeOptions {
+            num_decomposition_levels: 2,
+            reversible: true,
+            reversible_deadzone_quantization: true,
+            irreversible_quantization_scale: scale,
+            use_ht_block_coding,
+            ..Default::default()
+        },
+    )
+    .expect("reversible deadzone encode");
+
+    // Scalar-expounded QCD while COD keeps the reversible 5/3 transform.
+    let qcd_offset = codestream
+        .windows(2)
+        .position(|window| window == [0xFF, 0x5C])
+        .expect("QCD marker");
+    assert_eq!(codestream[qcd_offset + 4] & 0x1F, 0x02, "Sqcd style");
+    let cod_offset = codestream
+        .windows(2)
+        .position(|window| window == [0xFF, 0x52])
+        .expect("COD marker");
+    assert_eq!(codestream[cod_offset + 13], 1, "SPcod transform");
+
+    let image = Image::new(
+        &codestream,
+        &DecodeSettings {
+            resolve_palette_indices: true,
+            strict: true,
+            target_resolution: None,
+            partial_codestream: false,
+        },
+    )
+    .expect("parse deadzone codestream");
+    let decoded = image.decode_native().expect("decode deadzone codestream");
+    assert_eq!(decoded.width, width);
+    assert_eq!(decoded.height, height);
+    (pixels, decoded.data)
+}
+
+#[test]
+fn reversible_deadzone_scale_one_roundtrips_exactly() {
+    for use_ht_block_coding in [false, true] {
+        let (pixels, decoded) = reversible_deadzone_roundtrip(use_ht_block_coding, 1.0, 32, 24);
+        assert_eq!(
+            decoded, pixels,
+            "ht={use_ht_block_coding}: a unit deadzone step keeps every coefficient"
+        );
+    }
+}
+
+#[test]
+fn reversible_deadzone_scale_two_roundtrips_lossy() {
+    for use_ht_block_coding in [false, true] {
+        let (pixels, decoded) = reversible_deadzone_roundtrip(use_ht_block_coding, 2.0, 32, 24);
+        assert_ne!(
+            decoded, pixels,
+            "ht={use_ht_block_coding}: a two-level deadzone step is lossy"
+        );
+        // Half the least significant 5/3 bitplane of the finest bands.
+        assert!(
+            max_abs_error(&pixels, &decoded) <= 8,
+            "ht={use_ht_block_coding}: max error {}",
+            max_abs_error(&pixels, &decoded)
+        );
+    }
+}
+
+#[test]
+fn reversible_deadzone_encodes_multitile() {
+    let pixels = gradient_u8(16, 16);
+    let codestream = encode(
+        &pixels,
+        16,
+        16,
+        1,
+        8,
+        false,
+        &EncodeOptions {
+            num_decomposition_levels: 2,
+            reversible: true,
+            reversible_deadzone_quantization: true,
+            irreversible_quantization_scale: 2.0,
+            tile_size: Some((8, 8)),
+            ..Default::default()
+        },
+    )
+    .expect("multi-tile deadzone encode");
+
+    let image = Image::new(&codestream, &DecodeSettings::strict()).expect("parse codestream");
+    let decoded = image.decode_native().expect("decode codestream");
+    assert_eq!(decoded.width, 16);
+    assert_eq!(decoded.height, 16);
+    assert!(max_abs_error(&pixels, &decoded.data) <= 8);
+}
+
+#[test]
+fn reversible_deadzone_rejects_irreversible_wavelet_and_deep_samples() {
+    let options = EncodeOptions {
+        reversible: false,
+        reversible_deadzone_quantization: true,
+        ..Default::default()
+    };
+    let error = encode(&gradient_u8(8, 8), 8, 8, 1, 8, false, &options)
+        .expect_err("deadzone requires the reversible transform");
+    assert!(
+        error
+            .to_string()
+            .contains("deadzone quantization requires the reversible"),
+        "{error}"
+    );
+
+    // 21-bit samples would take the exact-integer route.
+    let deep_options = EncodeOptions {
+        reversible: true,
+        reversible_deadzone_quantization: true,
+        ..Default::default()
+    };
+    let deep_pixels: Vec<u8> = vec![0; 8 * 8 * 3];
+    let error = encode(&deep_pixels, 8, 8, 1, 21, false, &deep_options)
+        .expect_err("deadzone requires samples of at most 20 bits");
+    assert!(
+        error
+            .to_string()
+            .contains("requires samples of at most 20 bits"),
+        "{error}"
+    );
+}
+
 #[test]
 fn prequantized_htj2k97_matches_precomputed_dwt97_codestream() {
     let image = sample_precomputed_htj2k97_image();
@@ -1241,6 +1383,7 @@ fn preencoded_htj2k97_preserves_refinement_segments_in_packet_body() {
     let step_sizes = quantize::compute_step_sizes_with_irreversible_profile(
         8,
         0,
+        false,
         false,
         guard_bits,
         options.irreversible_quantization_scale,
@@ -1499,6 +1642,7 @@ fn prequantized_htj2k97_image_from_precomputed_for_test(
     let step_sizes = quantize::compute_step_sizes_with_irreversible_profile(
         image.bit_depth,
         1,
+        false,
         false,
         guard_bits,
         options.irreversible_quantization_scale,

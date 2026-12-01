@@ -72,6 +72,7 @@ pub(in crate::j2c::encode) fn try_clone_options_with_component_sampling(
     Ok(EncodeOptions {
         num_decomposition_levels: options.num_decomposition_levels,
         reversible: options.reversible,
+        reversible_deadzone_quantization: options.reversible_deadzone_quantization,
         code_block_width_exp: options.code_block_width_exp,
         code_block_height_exp: options.code_block_height_exp,
         guard_bits: options.guard_bits,

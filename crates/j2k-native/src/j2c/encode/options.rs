@@ -19,8 +19,25 @@ use crate::IrreversibleQuantizationSubbandScales;
 pub struct EncodeOptions {
     /// Number of decomposition levels (default: 5).
     pub num_decomposition_levels: u8,
-    /// Use reversible (lossless) transform (default: true).
+    /// Use the reversible 5/3 transform (default: true).
     pub reversible: bool,
+    /// Quantize the reversible 5/3 wavelet coefficients with a deadzone
+    /// quantizer instead of carrying them exactly (default: false).
+    ///
+    /// Every subband quantizes with the same absolute step, taken from
+    /// `irreversible_quantization_scale`: `1.0` keeps every integer
+    /// coefficient exactly (a lossless codestream through the deadzone path),
+    /// `2.0` drops the least significant bitplane, and larger scales coarsen
+    /// further. The steps are stored in scalar-expounded QCD/QCC markers while
+    /// COD still signals the reversible 5/3 transform. The native decoder
+    /// applies the signaled steps, but other JPEG 2000 decoders may reconstruct
+    /// different samples.
+    ///
+    /// This mode requires raw-pixel input with samples of at most 20 bits
+    /// and uses at least two guard bits. Per-component and per-subband step
+    /// multipliers are not supported. A step finer than the 32-bit coded
+    /// bitplane limit is rejected; use a larger scale.
+    pub reversible_deadzone_quantization: bool,
     /// Code-block width exponent minus 2 (default: 4, meaning 2^6=64).
     pub code_block_width_exp: u8,
     /// Code-block height exponent minus 2 (default: 4, meaning 2^6=64).
@@ -56,7 +73,9 @@ pub struct EncodeOptions {
     /// Multiplier applied to irreversible 9/7 scalar quantization step sizes.
     ///
     /// `1.0` preserves the near-lossless default step sizes. Larger values
-    /// produce smaller codestreams by coarsening quantization.
+    /// produce smaller codestreams by coarsening quantization. With
+    /// [`Self::reversible_deadzone_quantization`], this is the absolute 5/3
+    /// quantization step.
     pub irreversible_quantization_scale: f32,
     /// Per-subband multipliers applied on top of
     /// `irreversible_quantization_scale`.
@@ -161,6 +180,20 @@ pub struct EncodeRoiRegion {
 }
 
 impl EncodeOptions {
+    /// Whether coefficients quantize reversibly: the reversible 5/3 transform
+    /// without deadzone quantization. This, not [`Self::reversible`], selects
+    /// the round quantizer, exact round-trip expectations, and the
+    /// no-quantization QCD/QCC style.
+    pub(crate) const fn reversible_quantization(&self) -> bool {
+        self.reversible && !self.reversible_deadzone_quantization
+    }
+
+    /// Whether QCD/QCC store scalar-expounded steps: irreversible 9/7
+    /// encoding, or the reversible transform with deadzone quantization.
+    pub(crate) const fn expounded_quantization(&self) -> bool {
+        !self.reversible_quantization()
+    }
+
     /// Per-phase host cap for sessions built from these options.
     pub(crate) fn host_allocation_cap(&self) -> usize {
         self.max_host_allocation_bytes
@@ -175,6 +208,7 @@ impl Default for EncodeOptions {
         Self {
             num_decomposition_levels: 5,
             reversible: true,
+            reversible_deadzone_quantization: false,
             code_block_width_exp: 4,
             code_block_height_exp: 4,
             guard_bits: 1,
@@ -241,6 +275,15 @@ fn validate_irreversible_quantization_scale(scale: f32) -> Result<(), &'static s
     }
 }
 
+pub(super) fn validate_reversible_deadzone_quantization(
+    options: &EncodeOptions,
+) -> Result<(), &'static str> {
+    if options.reversible_deadzone_quantization && !options.reversible {
+        return Err("deadzone quantization requires the reversible 5/3 transform");
+    }
+    validate_irreversible_quantization_scale(options.irreversible_quantization_scale)
+}
+
 pub(super) fn validate_irreversible_quantization_profile(
     options: &EncodeOptions,
 ) -> Result<(), &'static str> {
@@ -258,6 +301,8 @@ pub(super) fn validate_common_encode_options(
     options: &EncodeOptions,
 ) -> super::NativeEncodePipelineResult<()> {
     use super::NativeEncodePipelineError;
+    validate_reversible_deadzone_quantization(options)
+        .map_err(NativeEncodePipelineError::invalid_input)?;
     if options.num_layers == 0 {
         return Err(NativeEncodePipelineError::invalid_input(
             "quality layer count must be non-zero",

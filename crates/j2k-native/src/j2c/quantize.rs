@@ -245,6 +245,7 @@ pub(crate) fn compute_step_sizes_with_irreversible_scale(
         bit_depth,
         num_decompositions,
         reversible,
+        false,
         guard_bits,
         irreversible_quantization_scale,
         IrreversibleQuantizationSubbandScales::default(),
@@ -258,6 +259,7 @@ pub(crate) fn compute_step_sizes_with_irreversible_profile(
     bit_depth: u8,
     num_decompositions: u8,
     reversible: bool,
+    reversible_deadzone: bool,
     guard_bits: u8,
     irreversible_quantization_scale: f32,
     irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
@@ -268,22 +270,39 @@ pub(crate) fn compute_step_sizes_with_irreversible_profile(
         bit_depth,
         num_decompositions,
         reversible,
+        reversible_deadzone,
         guard_bits,
         irreversible_quantization_scale,
         irreversible_quantization_subband_scales,
-    );
+    )
+    .expect("test quantization steps are representable");
     step_sizes
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "step sizing takes the wavelet, quantizer settings, and subband geometry directly"
+)]
 pub(crate) fn append_step_sizes_with_irreversible_profile(
     step_sizes: &mut Vec<QuantStepSize>,
     bit_depth: u8,
     num_decompositions: u8,
     reversible: bool,
+    reversible_deadzone: bool,
     guard_bits: u8,
     irreversible_quantization_scale: f32,
     irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
-) {
+) -> EncodeResult<()> {
+    if reversible && reversible_deadzone {
+        append_reversible_deadzone_step_sizes(
+            step_sizes,
+            bit_depth,
+            num_decompositions,
+            guard_bits,
+            irreversible_quantization_scale,
+        )?;
+        return Ok(());
+    }
     if reversible {
         // For reversible 5-3, QCD stores the subband exponent only.
         // The decoder reconstructs the number of bitplanes as:
@@ -313,27 +332,68 @@ pub(crate) fn append_step_sizes_with_irreversible_profile(
                 mantissa: 0,
             });
         }
-    } else {
-        // Irreversible 9-7 default: each band's step shrinks with its synthesis
-        // norm, and R_b = bit_depth + log_gain still makes LL finest and HH
-        // coarsest within a level under the decoder's QCD formula.
-        let step_count = 1usize + usize::from(num_decompositions) * 3;
-
-        for index in 0..step_count {
-            step_sizes.push(QuantStepSize::from_delta(
-                bit_depth,
-                irreversible_step_delta(
-                    bit_depth,
-                    guard_bits,
-                    irreversible_quantization_scale,
-                    irreversible_quantization_subband_scales,
-                    index,
-                    qcd_synthesis_norm_weight(index, num_decompositions),
-                    1.0,
-                ),
-            ));
-        }
+        return Ok(());
     }
+    // Irreversible 9-7 default: each band's step shrinks with its synthesis
+    // norm, and R_b = bit_depth + log_gain still makes LL finest and HH
+    // coarsest within a level under the decoder's QCD formula.
+    let step_count = 1usize + usize::from(num_decompositions) * 3;
+
+    for index in 0..step_count {
+        step_sizes.push(QuantStepSize::from_delta(
+            bit_depth,
+            irreversible_step_delta(
+                bit_depth,
+                guard_bits,
+                irreversible_quantization_scale,
+                irreversible_quantization_subband_scales,
+                index,
+                qcd_synthesis_norm_weight(index, num_decompositions),
+                1.0,
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Scalar-expounded steps for the reversible 5/3 transform with a deadzone
+/// quantizer.
+///
+/// Every subband quantizes with the same absolute step, the scale. The decoder
+/// evaluates each stored step at its own range bits (`bit_depth +
+/// log_gain`), so the stored exponents are the reversible no-quantization
+/// dynamic-range exponents shifted by `log2(scale)`: a scale of one stores
+/// those exponents unchanged, and the deadzone then carries every integer
+/// coefficient exactly. A step finer than the guard-bit + exponent bitplane
+/// count that 32-bit coefficient storage can code is rejected.
+fn append_reversible_deadzone_step_sizes(
+    step_sizes: &mut Vec<QuantStepSize>,
+    bit_depth: u8,
+    num_decompositions: u8,
+    guard_bits: u8,
+    irreversible_quantization_scale: f32,
+) -> EncodeResult<()> {
+    let scale =
+        if irreversible_quantization_scale.is_finite() && irreversible_quantization_scale > 0.0 {
+            irreversible_quantization_scale
+        } else {
+            1.0
+        };
+    // QCD order: LL, then HL, LH, HH from the coarsest level to the finest.
+    let log_gains = [0u8, 1, 1, 2];
+    let step_count = 1usize + usize::from(num_decompositions) * 3;
+    for index in 0..step_count {
+        let log_gain = log_gains[if index == 0 { 0 } else { 1 + (index - 1) % 3 }];
+        let range_bits = bit_depth.saturating_add(log_gain);
+        let step = QuantStepSize::from_delta(range_bits, scale);
+        if u16::from(guard_bits) + step.exponent > 32 {
+            return Err(EncodeError::InvalidInput {
+                what: "deadzone quantization step is finer than the 32-bit coded bitplane limit; use a larger quantization scale",
+            });
+        }
+        step_sizes.push(step);
+    }
+    Ok(())
 }
 
 /// Decomposition levels implied by a QCD/QCC step or profile row length.
@@ -1166,12 +1226,20 @@ mod tests {
             8,
             1,
             false,
+            false,
             2,
             1.9,
             IrreversibleQuantizationSubbandScales::default(),
         );
-        let shaped_steps =
-            compute_step_sizes_with_irreversible_profile(8, 1, false, 2, 1.9, subband_scales);
+        let shaped_steps = compute_step_sizes_with_irreversible_profile(
+            8,
+            1,
+            false,
+            false,
+            2,
+            1.9,
+            subband_scales,
+        );
 
         assert_eq!(shaped_steps[0], default_steps[0]);
         assert_eq!(shaped_steps[1], default_steps[1]);
@@ -1358,7 +1426,8 @@ mod tests {
             low_low: 1e20,
             ..IrreversibleQuantizationSubbandScales::default()
         };
-        let mut steps = compute_step_sizes_with_irreversible_profile(8, 0, false, 2, 1e20, scales);
+        let mut steps =
+            compute_step_sizes_with_irreversible_profile(8, 0, false, false, 2, 1e20, scales);
         apply_component_profile(&mut steps, 8, 2, 1e20, scales, Some(&[vec![1e-40]]), 0)
             .expect("the complete positive product is approximately 0.25");
         assert_eq!((steps[0].exponent, steps[0].mantissa), (10, 0));
@@ -1370,8 +1439,15 @@ mod tests {
             low_low: f32::MAX,
             ..IrreversibleQuantizationSubbandScales::default()
         };
-        let steps =
-            compute_step_sizes_with_irreversible_profile(1, 0, false, 2, f32::from_bits(1), scales);
+        let steps = compute_step_sizes_with_irreversible_profile(
+            1,
+            0,
+            false,
+            false,
+            2,
+            f32::from_bits(1),
+            scales,
+        );
         // 2^-2 * 2^-149 * (2^128 - 2^104) rounds to 2^-23.
         assert_eq!((steps[0].exponent, steps[0].mantissa), (24, 0));
     }
@@ -1443,6 +1519,106 @@ mod tests {
             let ratio = high_low(level) / high_low(level + 1);
             assert!((1.9..2.2).contains(&ratio), "level {level}: {ratio}");
         }
+    }
+
+    #[test]
+    fn reversible_deadzone_scale_one_stores_the_reversible_exponents() {
+        let reversible = compute_step_sizes(8, 3, true, 2);
+        let deadzone = compute_step_sizes_with_irreversible_profile(
+            8,
+            3,
+            true,
+            true,
+            2,
+            1.0,
+            IrreversibleQuantizationSubbandScales::default(),
+        );
+        assert_eq!(deadzone, reversible);
+        // A unit step keeps every integer 5/3 coefficient exactly.
+        let coefficients = [7.0, -3.0, 0.0, 123.0, -45.0];
+        for (range_bits, step) in [8u8, 9, 9, 10].iter().zip(&deadzone) {
+            assert_eq!(
+                quantize_subband(&coefficients, step, *range_bits, false),
+                quantize_subband(&coefficients, step, *range_bits, true),
+                "range_bits {range_bits}"
+            );
+        }
+    }
+
+    #[test]
+    fn reversible_deadzone_scale_shifts_stored_exponents() {
+        let unit = compute_step_sizes_with_irreversible_profile(
+            8,
+            1,
+            true,
+            true,
+            2,
+            1.0,
+            IrreversibleQuantizationSubbandScales::default(),
+        );
+        let doubled = compute_step_sizes_with_irreversible_profile(
+            8,
+            1,
+            true,
+            true,
+            2,
+            2.0,
+            IrreversibleQuantizationSubbandScales::default(),
+        );
+        for (unit, doubled) in unit.iter().zip(&doubled) {
+            assert_eq!(doubled.exponent + 1, unit.exponent);
+            assert_eq!(doubled.mantissa, 0);
+        }
+        // The decoder evaluates each step at its own range bits.
+        let range_bits = [8u8, 9, 9, 10];
+        for (&range_bits, step) in range_bits.iter().zip(&doubled) {
+            assert!((step.delta(range_bits) - 2.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn reversible_deadzone_fractional_scale_uses_the_mantissa() {
+        let steps = compute_step_sizes_with_irreversible_profile(
+            8,
+            0,
+            true,
+            true,
+            2,
+            1.5,
+            IrreversibleQuantizationSubbandScales::default(),
+        );
+        assert_eq!(steps.len(), 1);
+        assert!((steps[0].delta(8) - 1.5).abs() < 1e-6, "{:?}", steps[0]);
+    }
+
+    #[test]
+    fn reversible_deadzone_too_fine_steps_are_rejected() {
+        let mut steps = Vec::new();
+        let error = append_step_sizes_with_irreversible_profile(
+            &mut steps,
+            20,
+            5,
+            true,
+            true,
+            2,
+            1e-3,
+            IrreversibleQuantizationSubbandScales::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("larger quantization scale"), "{error}");
+        // The finest representable step still works at 8-bit depth.
+        append_step_sizes_with_irreversible_profile(
+            &mut steps,
+            8,
+            5,
+            true,
+            true,
+            2,
+            1e-3,
+            IrreversibleQuantizationSubbandScales::default(),
+        )
+        .expect("8-bit steps fit the coded bitplane limit");
     }
 
     #[test]

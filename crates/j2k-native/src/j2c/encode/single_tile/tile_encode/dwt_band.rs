@@ -26,6 +26,8 @@ pub(super) struct DwtBandEncodeSettings<'a, 'input> {
     pub(super) step_size: &'a QuantStepSize,
     pub(super) bit_depth: u8,
     pub(super) guard_bits: u8,
+    /// Use the reversible quantizer (round, no quantization): the reversible
+    /// 5/3 transform without deadzone quantization.
     pub(super) reversible: bool,
     pub(super) block_coding_mode: BlockCodingMode,
     pub(super) cb_width: u32,

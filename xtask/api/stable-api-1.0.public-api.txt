@@ -4379,6 +4379,7 @@ pub j2k_native::EncodeOptions::precinct_exponents: alloc::vec::Vec<(u8, u8)>
 pub j2k_native::EncodeOptions::progression_order: j2k_native::EncodeProgressionOrder
 pub j2k_native::EncodeOptions::quality_layer_byte_targets: alloc::vec::Vec<u64>
 pub j2k_native::EncodeOptions::reversible: bool
+pub j2k_native::EncodeOptions::reversible_deadzone_quantization: bool
 pub j2k_native::EncodeOptions::roi_component_shifts: alloc::vec::Vec<u8>
 pub j2k_native::EncodeOptions::tile_part_packet_limit: core::option::Option<u16>
 pub j2k_native::EncodeOptions::tile_size: core::option::Option<(u32, u32)>

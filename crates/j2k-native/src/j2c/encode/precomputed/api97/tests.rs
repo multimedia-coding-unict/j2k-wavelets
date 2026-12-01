@@ -48,6 +48,7 @@ fn total_bitplanes(options: &EncodeOptions) -> u8 {
         8,
         0,
         false,
+        false,
         guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,

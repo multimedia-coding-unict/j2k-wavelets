@@ -30,6 +30,7 @@ pub(super) fn build_encode_params(
         component_quantization_step_sizes: owners.component_quantization_step_sizes,
         num_decomposition_levels: geometry.num_levels,
         reversible: request.options.reversible,
+        expounded_quantization: request.options.expounded_quantization(),
         code_block_width_exp: request.options.code_block_width_exp,
         code_block_height_exp: request.options.code_block_height_exp,
         num_layers: request.options.num_layers,

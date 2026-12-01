@@ -76,6 +76,7 @@ impl TypedI64HighBitPlan {
             component_quantization_step_sizes,
             num_decomposition_levels: num_levels,
             reversible: true,
+            expounded_quantization: false,
             code_block_width_exp: options.code_block_width_exp,
             code_block_height_exp: options.code_block_height_exp,
             num_layers: options.num_layers,

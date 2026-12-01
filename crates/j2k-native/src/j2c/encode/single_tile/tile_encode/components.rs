@@ -661,7 +661,7 @@ fn band_settings<'a, 'input>(
         step_size: &input.step_size,
         bit_depth: input.bit_depth,
         guard_bits: plan.guard_bits,
-        reversible: request.options.reversible,
+        reversible: request.options.reversible_quantization(),
         block_coding_mode: plan.params.block_coding_mode,
         cb_width: plan.cb_width,
         cb_height: plan.cb_height,

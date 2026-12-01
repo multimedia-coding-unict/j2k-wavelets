@@ -110,6 +110,7 @@ impl JpegToHtj2kEncodeOptions {
         Ok(j2k_native::EncodeOptions {
             num_decomposition_levels: self.num_decomposition_levels,
             reversible: self.reversible,
+            reversible_deadzone_quantization: false,
             code_block_width_exp: self.code_block_width_exp,
             code_block_height_exp: self.code_block_height_exp,
             guard_bits: self.guard_bits,

@@ -44,7 +44,7 @@ pub(super) fn try_build_plan_owners(
         request.options,
         0,
     )?;
-    if request.options.reversible && geometry.guard_delta != 0 {
+    if request.options.reversible_quantization() && geometry.guard_delta != 0 {
         adjust_reversible_step_sizes_for_guard_delta(&mut step_sizes, geometry.guard_delta)
             .map_err(NativeEncodePipelineError::unsupported)?;
     }
@@ -58,7 +58,7 @@ pub(super) fn try_build_plan_owners(
         geometry.guard_bits,
         request.options,
     )?;
-    if request.options.reversible && geometry.guard_delta != 0 {
+    if request.options.reversible_quantization() && geometry.guard_delta != 0 {
         adjust_component_step_sizes_for_guard_delta(
             &mut component_step_sizes,
             geometry.guard_delta,

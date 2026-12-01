@@ -43,6 +43,7 @@ fn compact_plan_accepts_an_observed_cleanup_bound_override() {
         12,
         0,
         false,
+        false,
         options.guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,

@@ -163,6 +163,7 @@ pub(in crate::j2c::encode) fn try_metadata(
             component_quantization_step_sizes: Vec::new(),
             num_decomposition_levels: num_levels,
             reversible: false,
+            expounded_quantization: true,
             code_block_width_exp: options.code_block_width_exp,
             code_block_height_exp: options.code_block_height_exp,
             num_layers: 1,
@@ -209,10 +210,11 @@ fn try_quantization_owners(
         bit_depth,
         num_levels,
         false,
+        false,
         guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,
-    );
+    )?;
     let mut quant_params = tracker
         .try_vec::<(u16, u16)>(step_sizes.len(), "precomputed 9/7 quantization parameters")?;
     quant_params.extend(step_sizes.iter().map(|step| (step.exponent, step.mantissa)));

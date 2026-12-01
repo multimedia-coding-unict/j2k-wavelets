@@ -22,17 +22,20 @@ use pyramid::{write_json, Pyramid};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "\
-Usage: harness/run_harness.sh [--out DIR] [--mode 53|97|sweep | --sweep]
-                              [--levels N] [--no-mct] INPUT...
+Usage: harness/run_harness.sh [--out DIR] [--mode 53|53d|97|sweep | --sweep]
+                              [--scale S] [--levels N] [--no-mct] INPUT...
 
 Encode PNG files as classic JPEG 2000 and export each component's forward
 wavelet pyramid. Directories are searched recursively for PNG files.
+Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
+quantization scale for 53d or 97 (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
 ";
 
 #[derive(Clone, Copy)]
 enum Mode {
     Reversible,
+    ReversibleDeadzone,
     Irreversible,
 }
 
@@ -40,13 +43,14 @@ impl Mode {
     fn name(self) -> &'static str {
         match self {
             Self::Reversible => "53",
+            Self::ReversibleDeadzone => "53d",
             Self::Irreversible => "97",
         }
     }
 
     fn transform(self) -> &'static str {
         match self {
-            Self::Reversible => "5/3",
+            Self::Reversible | Self::ReversibleDeadzone => "5/3",
             Self::Irreversible => "9/7",
         }
     }
@@ -56,6 +60,7 @@ struct Args {
     out: PathBuf,
     modes: &'static [Mode],
     levels: u8,
+    scale: Option<f32>,
     use_mct: bool,
     inputs: Vec<PathBuf>,
 }
@@ -67,6 +72,7 @@ impl Args {
             out: "results".into(),
             modes: &[Mode::Reversible],
             levels: defaults.num_decomposition_levels,
+            scale: None,
             use_mct: defaults.use_mct,
             inputs: Vec::new(),
         };
@@ -85,12 +91,22 @@ impl Args {
                         .and_then(|n| n.parse().ok())
                         .ok_or("--levels needs an integer in 0..=255")?;
                 }
+                Some("--scale") => {
+                    args.scale = Some(
+                        value()?
+                            .to_str()
+                            .and_then(|n| n.parse::<f32>().ok())
+                            .filter(|&n| n.is_finite() && n > 0.0)
+                            .ok_or("--scale needs a finite, positive number")?,
+                    );
+                }
                 Some("--mode") => {
                     args.modes = match value()?.to_str() {
                         Some("53") => &[Mode::Reversible],
+                        Some("53d") => &[Mode::ReversibleDeadzone],
                         Some("97") => &[Mode::Irreversible],
                         Some("sweep") => &[Mode::Reversible, Mode::Irreversible],
-                        _ => return Err("--mode must be 53, 97, or sweep".into()),
+                        _ => return Err("--mode must be 53, 53d, 97, or sweep".into()),
                     };
                 }
                 Some("--sweep") => args.modes = &[Mode::Reversible, Mode::Irreversible],
@@ -107,6 +123,9 @@ impl Args {
         }
         if args.inputs.is_empty() {
             return Err("give at least one PNG file or directory (see --help)".into());
+        }
+        if args.scale.is_some() && matches!(args.modes, [Mode::Reversible]) {
+            return Err("--scale requires 53d, 97, or sweep mode".into());
         }
         Ok(Some(args))
     }
@@ -192,6 +211,33 @@ impl Source {
         (self.color.bytes_per_pixel() / self.color.channel_count()) * 8
     }
 
+    fn psnr_db(&self, decoded: &[u8]) -> f64 {
+        let depth = self.bit_depth();
+        let squared_error = if depth == 8 {
+            self.pixels
+                .iter()
+                .zip(decoded)
+                .map(|(&input, &output)| (f64::from(input) - f64::from(output)).powi(2))
+                .sum::<f64>()
+        } else {
+            self.pixels
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(decoded.as_chunks::<2>().0)
+                .map(|(&input, &output)| {
+                    (f64::from(u16::from_le_bytes(input)) - f64::from(u16::from_le_bytes(output)))
+                        .powi(2)
+                })
+                .sum::<f64>()
+        };
+        let samples =
+            f64::from(self.width) * f64::from(self.height) * f64::from(self.color.channel_count());
+        let mean_squared_error = squared_error / samples;
+        let peak = f64::from((1_u32 << depth) - 1);
+        10.0 * (peak * peak / mean_squared_error).log10()
+    }
+
     fn channel_names(&self, mct: bool) -> &[&'static str] {
         match (self.color.channel_count(), mct) {
             (1, _) => &["Gray"],
@@ -215,15 +261,23 @@ fn swap_sample_endianness(color: image::ColorType, pixels: &mut [u8]) {
 
 fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let components = source.color.channel_count();
-    let reversible = matches!(mode, Mode::Reversible);
+    let reversible = !matches!(mode, Mode::Irreversible);
+    let deadzone = matches!(mode, Mode::ReversibleDeadzone);
+    let quantized = !matches!(mode, Mode::Reversible);
     let use_mct = args.use_mct && components >= 3;
+    let defaults = EncodeOptions::default();
     let options = EncodeOptions {
         reversible,
+        reversible_deadzone_quantization: deadzone,
+        irreversible_quantization_scale: args
+            .scale
+            .filter(|_| quantized)
+            .unwrap_or(defaults.irreversible_quantization_scale),
         num_decomposition_levels: args.levels,
         use_mct,
         use_ht_block_coding: false,
         tile_size: None,
-        ..EncodeOptions::default()
+        ..defaults
     };
     let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
     let encoded = j2k_native::encode_with_accelerator(
@@ -246,9 +300,12 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
         return Err("decoded image layout differs from the input".into());
     }
     let exact = decoded.data == source.pixels;
-    if reversible && !exact {
+    let scale = options.irreversible_quantization_scale;
+    let expect_exact = !quantized || (deadzone && scale.to_bits() == 1.0_f32.to_bits());
+    if expect_exact && !exact {
         return Err("reversible round-trip did not reproduce the input samples".into());
     }
+    let psnr_db = (!exact).then(|| source.psnr_db(&decoded.data));
 
     pyramid.write(
         &dir.join("debug"),
@@ -278,11 +335,14 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
             "bit_depth": source.bit_depth(),
             "components": components,
             "transform": mode.transform(),
+            "quantization": if quantized { "deadzone" } else { "none" },
+            "quantization_scale": quantized.then_some(scale),
             "color_transform": if !use_mct { "none" } else if reversible { "RCT" } else { "ICT" },
             "levels": pyramid.levels,
             "encoded_bytes": bytes,
             "bits_per_pixel": bpp,
-            "round_trip_exact": exact
+            "round_trip_exact": exact,
+            "psnr_db": psnr_db
         }),
     )?;
     println!(
@@ -327,7 +387,7 @@ fn run(args: &Args) -> Result<ExitCode> {
             };
             for &mode in args.modes {
                 if let Err(error) = export(&source, &dir.join(mode.name()), mode, args) {
-                    eprintln!("{} ({}): {error}", path.display(), mode.transform());
+                    eprintln!("{} (mode {}): {error}", path.display(), mode.name());
                     status = ExitCode::FAILURE;
                 }
             }

@@ -59,6 +59,10 @@ pub(crate) struct EncodeParams {
     pub(crate) component_quantization_step_sizes: Vec<Vec<(u16, u16)>>,
     pub(crate) num_decomposition_levels: u8,
     pub(crate) reversible: bool,
+    /// Whether QCD/QCC store scalar-expounded steps: irreversible 9/7
+    /// encoding, or the reversible transform with deadzone quantization.
+    /// COD and CAP keep signaling `reversible` (the wavelet) independently.
+    pub(crate) expounded_quantization: bool,
     pub(crate) code_block_width_exp: u8,
     pub(crate) code_block_height_exp: u8,
     pub(crate) num_layers: u8,
@@ -96,6 +100,7 @@ impl Default for EncodeParams {
             component_quantization_step_sizes: Vec::new(),
             num_decomposition_levels: 5,
             reversible: true,
+            expounded_quantization: false,
             code_block_width_exp: 4, // 2^(4+2) = 64
             code_block_height_exp: 4,
             num_layers: 1,
@@ -584,7 +589,27 @@ fn write_qcd_marker(
     params: &EncodeParams,
     step_sizes: &[(u16, u16)],
 ) -> Result<(), &'static str> {
-    if params.reversible {
+    if params.expounded_quantization {
+        // Scalar expounded: Sqcd = 0x02, then 2 bytes per subband
+        let step_bytes = u16::try_from(step_sizes.len())
+            .map_err(|_| "QCD step-size count exceeds marker capacity")?
+            .checked_mul(2)
+            .ok_or("QCD step-size byte length exceeds u16")?;
+        let marker_len = 3u16
+            .checked_add(step_bytes)
+            .ok_or("QCD marker length exceeds u16")?;
+        write_marker(out, markers::QCD);
+        out.extend_from_slice(&marker_len.to_be_bytes());
+
+        // Sqcd: scalar expounded quantization, guard bits
+        out.push((params.guard_bits << 5) | 0x02);
+
+        // SPqcd: two bytes per subband (5-bit exponent + 11-bit mantissa)
+        for &(exp, mant) in step_sizes {
+            let val = ((exp & 0x1F) << 11) | (mant & 0x7FF);
+            out.extend_from_slice(&val.to_be_bytes());
+        }
+    } else {
         // No quantization: Sqcd = 0x00, then exponent bytes
         let step_count = u16::try_from(step_sizes.len())
             .map_err(|_| "QCD step-size count exceeds marker capacity")?;
@@ -604,26 +629,6 @@ fn write_qcd_marker(
         for &(exp, _) in step_sizes {
             let exponent = u8::try_from(exp).map_err(|_| "QCD exponent exceeds eight bits")?;
             out.push(exponent << 3);
-        }
-    } else {
-        // Scalar expounded: Sqcd = 0x02, then 2 bytes per subband
-        let step_bytes = u16::try_from(step_sizes.len())
-            .map_err(|_| "QCD step-size count exceeds marker capacity")?
-            .checked_mul(2)
-            .ok_or("QCD step-size byte length exceeds u16")?;
-        let marker_len = 3u16
-            .checked_add(step_bytes)
-            .ok_or("QCD marker length exceeds u16")?;
-        write_marker(out, markers::QCD);
-        out.extend_from_slice(&marker_len.to_be_bytes());
-
-        // Sqcd: scalar expounded quantization, guard bits
-        out.push((params.guard_bits << 5) | 0x02);
-
-        // SPqcd: two bytes per subband (5-bit exponent + 11-bit mantissa)
-        for &(exp, mant) in step_sizes {
-            let val = ((exp & 0x1F) << 11) | (mant & 0x7FF);
-            out.extend_from_slice(&val.to_be_bytes());
         }
     }
     Ok(())
@@ -654,18 +659,16 @@ fn write_qcc_marker(
     let component_index_len = component_index_bytes(params.num_components);
     let step_count = u16::try_from(step_sizes.len())
         .map_err(|_| "QCC step-size count exceeds marker capacity")?;
-    let step_bytes = if params.reversible {
-        step_count
+    let step_bytes = if params.expounded_quantization {
+        step_count * 2
     } else {
         step_count
-            .checked_mul(2)
-            .ok_or("QCC step-size byte length exceeds u16")?
     };
     let marker_len = 3u16
         .checked_add(component_index_len)
         .and_then(|length| length.checked_add(step_bytes))
         .ok_or("QCC marker length exceeds u16")?;
-    if params.reversible && step_sizes.iter().any(|&(exponent, _)| exponent > 0x1f) {
+    if !params.expounded_quantization && step_sizes.iter().any(|&(exponent, _)| exponent > 0x1f) {
         return Err("QCC exponent exceeds five bits");
     }
     write_marker(out, markers::QCC);
@@ -676,17 +679,17 @@ fn write_qcc_marker(
         out.extend_from_slice(&component_index.to_be_bytes());
     }
 
-    if params.reversible {
-        out.push(params.guard_bits << 5);
-        for &(exp, _) in step_sizes {
-            let exponent = u8::try_from(exp).map_err(|_| "QCC exponent exceeds eight bits")?;
-            out.push(exponent << 3);
-        }
-    } else {
+    if params.expounded_quantization {
         out.push((params.guard_bits << 5) | 0x02);
         for &(exp, mant) in step_sizes {
             let val = ((exp & 0x1F) << 11) | (mant & 0x7FF);
             out.extend_from_slice(&val.to_be_bytes());
+        }
+    } else {
+        out.push(params.guard_bits << 5);
+        for &(exp, _) in step_sizes {
+            let exponent = u8::try_from(exp).map_err(|_| "QCC exponent exceeds eight bits")?;
+            out.push(exponent << 3);
         }
     }
     Ok(())
@@ -801,6 +804,43 @@ mod tests {
             write_codestream(&params, &[], &[(1, 0)]),
             Err("QCC exponent exceeds five bits")
         );
+    }
+
+    #[test]
+    fn reversible_deadzone_writes_expounded_quantization_markers() {
+        let params = EncodeParams {
+            num_decomposition_levels: 1,
+            reversible: true,
+            expounded_quantization: true,
+            guard_bits: 2,
+            ..Default::default()
+        };
+
+        let codestream =
+            write_codestream(&params, &[], &[(11, 0), (12, 1024), (12, 1024), (13, 0)])
+                .expect("deadzone 5/3 codestream");
+
+        // QCD: scalar expounded style (Sqcd low bits 0x02), two bytes per band.
+        let qcd_offset = codestream
+            .windows(2)
+            .position(|window| window == [0xFF, markers::QCD])
+            .expect("QCD marker");
+        assert_eq!(codestream[qcd_offset + 4], (2 << 5) | 0x02);
+        let step = |index: usize| {
+            u16::from_be_bytes([
+                codestream[qcd_offset + 5 + 2 * index],
+                codestream[qcd_offset + 6 + 2 * index],
+            ])
+        };
+        assert_eq!((step(0) >> 11, step(0) & 0x7FF), (11, 0));
+        assert_eq!((step(1) >> 11, step(1) & 0x7FF), (12, 1024));
+
+        // COD still signals the reversible 5/3 transform.
+        let cod_offset = codestream
+            .windows(2)
+            .position(|window| window == [0xFF, markers::COD])
+            .expect("COD marker");
+        assert_eq!(codestream[cod_offset + 13], 1);
     }
 
     #[test]

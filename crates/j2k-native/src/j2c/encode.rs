@@ -535,7 +535,7 @@ fn encode_with_accelerator_and_mode_for_session(
             num_components,
             bit_depth,
             signed,
-            options.reversible,
+            options.reversible_quantization(),
         )?;
     }
 
@@ -629,7 +629,7 @@ pub fn encode_with_accelerator_and_roi_regions(
             num_components,
             bit_depth,
             signed,
-            options.reversible,
+            options.reversible_quantization(),
         )?;
     }
 
@@ -842,7 +842,7 @@ pub fn irreversible_quantization_scale_bounds(
 fn requested_guard_bits(options: &EncodeOptions, use_mct: bool, openhtj2k_qfactor: bool) -> u8 {
     if openhtj2k_qfactor {
         1
-    } else if options.reversible && !use_mct {
+    } else if options.reversible_quantization() && !use_mct {
         options.guard_bits
     } else {
         options.guard_bits.max(2)

@@ -61,6 +61,11 @@ pub(super) fn try_precomputed_options(
             "component quantization profiles are not supported for precomputed coefficient input",
         ));
     }
+    if options.reversible_deadzone_quantization {
+        return Err(NativeEncodePipelineError::unsupported(
+            "deadzone quantization requires raw-pixel input",
+        ));
+    }
     let sampling_count = sampling.len();
     let quality_layer_byte_targets = tracker.try_copy_slice(
         &options.quality_layer_byte_targets,
@@ -78,6 +83,7 @@ pub(super) fn try_precomputed_options(
     Ok(EncodeOptions {
         num_decomposition_levels: mode.num_levels,
         reversible: mode.reversible,
+        reversible_deadzone_quantization: false,
         code_block_width_exp: options.code_block_width_exp,
         code_block_height_exp: options.code_block_height_exp,
         guard_bits: options.guard_bits,

@@ -65,6 +65,11 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 - The wavelet harness exports the CPU encoder's pre-quantization 5/3 and 9/7
   coefficient pyramids as PNG maps and raw samples.
 
+- **Breaking:** `j2k_native::EncodeOptions` has a new public field,
+  `reversible_deadzone_quantization`, which enables deadzone quantization
+  with the 5/3 wavelet. Struct literals must set the field or start from
+  `EncodeOptions::default()` to keep the existing behavior.
+
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
   nominal bitplane range, fixing failures on high-contrast 8- and 12-bit

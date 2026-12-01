@@ -49,10 +49,11 @@ pub(super) fn try_build_plan<'a>(
         image.bit_depth,
         num_levels,
         false,
+        false,
         guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,
-    );
+    )?;
     if step_sizes.len() != step_count {
         return Err(EncodeError::InternalInvariant {
             what: "compact 9/7 quantization step count changed during construction",
@@ -238,6 +239,7 @@ fn try_plan_metadata(
         component_quantization_step_sizes: Vec::new(),
         num_decomposition_levels: num_levels,
         reversible: false,
+        expounded_quantization: true,
         code_block_width_exp: options.code_block_width_exp,
         code_block_height_exp: options.code_block_height_exp,
         num_layers: 1,

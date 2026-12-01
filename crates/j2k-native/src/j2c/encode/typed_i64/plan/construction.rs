@@ -76,10 +76,11 @@ pub(super) fn try_step_sizes(
         bit_depth,
         num_levels,
         true,
+        false,
         guard_bits,
         options.irreversible_quantization_scale,
         options.irreversible_quantization_subband_scales,
-    );
+    )?;
     construction.retain(
         checked_element_bytes::<QuantStepSize>(steps.capacity(), "typed i64 step sizes")?,
         "typed i64 step sizes",

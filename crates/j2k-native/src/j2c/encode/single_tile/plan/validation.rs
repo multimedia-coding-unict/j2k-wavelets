@@ -11,6 +11,8 @@ use crate::j2c::encode::{
     MAX_J2K_SPEC_COMPONENTS, MAX_PART1_SAMPLE_BIT_DEPTH,
 };
 
+use j2k_types::MAX_F32_EXACT_REVERSIBLE_SAMPLE_BIT_DEPTH;
+
 use super::construction::{try_component_sampling, validate_component_sampling};
 use super::{ValidatedEncodeRoute, ValidatedSingleTileInput};
 
@@ -161,9 +163,16 @@ fn validate_encode_request_header(
     options
         .validate_component_profile(usize::from(num_components), profile_levels)
         .map_err(NativeEncodePipelineError::invalid_input)?;
-    if !options.reversible {
+    if options.expounded_quantization() {
         validate_irreversible_quantization_profile(options)
             .map_err(NativeEncodePipelineError::invalid_input)?;
+    }
+    if options.reversible_deadzone_quantization
+        && bit_depth > MAX_F32_EXACT_REVERSIBLE_SAMPLE_BIT_DEPTH
+    {
+        return Err(NativeEncodePipelineError::unsupported(
+            "deadzone quantization of the reversible transform requires samples of at most 20 bits",
+        ));
     }
     validate_component_sample_info(component_sample_info, usize::from(num_components))
         .map_err(NativeEncodePipelineError::invalid_input)?;

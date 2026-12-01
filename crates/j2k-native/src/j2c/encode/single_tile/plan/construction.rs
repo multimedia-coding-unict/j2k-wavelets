@@ -122,10 +122,11 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
                 bit_depth,
                 num_levels,
                 reversible,
+                options.reversible_deadzone_quantization,
                 guard_bits,
                 options.irreversible_quantization_scale,
                 options.irreversible_quantization_subband_scales,
-            );
+            )?;
         }
         quantize::apply_component_profile(
             &mut steps,

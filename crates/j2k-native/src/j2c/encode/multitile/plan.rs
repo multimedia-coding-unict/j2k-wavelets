@@ -135,7 +135,7 @@ pub(super) fn build_loop_plan(
         request.component_sample_info,
         request.session,
     )?;
-    if request.options.reversible && guard_delta != 0 {
+    if request.options.reversible_quantization() && guard_delta != 0 {
         adjust_reversible_step_sizes_for_guard_delta(&mut step_sizes, guard_delta)
             .map_err(NativeEncodePipelineError::unsupported)?;
         adjust_component_step_sizes_for_guard_delta(&mut component_step_sizes, guard_delta)
@@ -285,7 +285,7 @@ fn build_final_plan_owners(
         request.component_sample_info,
         request.session,
     )?;
-    if request.options.reversible && guard_delta != 0 {
+    if request.options.reversible_quantization() && guard_delta != 0 {
         adjust_reversible_step_sizes_for_guard_delta(&mut step_sizes, guard_delta)
             .map_err(NativeEncodePipelineError::unsupported)?;
         adjust_component_step_sizes_for_guard_delta(&mut component_step_sizes, guard_delta)
@@ -307,6 +307,7 @@ fn build_final_plan_owners(
         component_quantization_step_sizes: try_component_quantization(&component_step_sizes)?,
         num_decomposition_levels: num_levels,
         reversible: request.options.reversible,
+        expounded_quantization: request.options.expounded_quantization(),
         code_block_width_exp: request.options.code_block_width_exp,
         code_block_height_exp: request.options.code_block_height_exp,
         num_layers: request.options.num_layers,
@@ -413,10 +414,11 @@ fn try_step_sizes(
             bit_depth,
             num_levels,
             options.reversible,
+            options.reversible_deadzone_quantization,
             guard_bits,
             options.irreversible_quantization_scale,
             options.irreversible_quantization_subband_scales,
-        );
+        )?;
     }
     quantize::apply_component_profile(
         &mut steps,

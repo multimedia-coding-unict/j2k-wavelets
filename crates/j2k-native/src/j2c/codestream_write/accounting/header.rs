@@ -36,7 +36,7 @@ pub(super) fn main_header_prefix_len(
     bytes = checked_add_bytes(
         bytes,
         quantization_marker_bytes(
-            params.reversible,
+            params.expounded_quantization,
             quantization_step_sizes.len(),
             0,
             "QCD marker length exceeds u16",
@@ -53,7 +53,7 @@ pub(super) fn main_header_prefix_len(
             bytes = checked_add_bytes(
                 bytes,
                 quantization_marker_bytes(
-                    params.reversible,
+                    params.expounded_quantization,
                     steps.len(),
                     component_bytes,
                     "QCC marker length exceeds u16",
@@ -77,7 +77,7 @@ pub(super) fn main_header_prefix_len(
 }
 
 fn quantization_marker_bytes(
-    reversible: bool,
+    expounded: bool,
     step_count: usize,
     component_bytes: usize,
     marker_length_error: &'static str,
@@ -85,9 +85,7 @@ fn quantization_marker_bytes(
     let step_count_u16 = u16::try_from(step_count).map_err(|_| EncodeError::InvalidInput {
         what: "codestream quantization step count exceeds marker capacity",
     })?;
-    let step_bytes = if reversible {
-        usize::from(step_count_u16)
-    } else {
+    let step_bytes = if expounded {
         usize::from(
             step_count_u16
                 .checked_mul(2)
@@ -95,6 +93,8 @@ fn quantization_marker_bytes(
                     what: "codestream quantization step bytes",
                 })?,
         )
+    } else {
+        usize::from(step_count_u16)
     };
     let marker_bytes = 5usize
         .checked_add(component_bytes)
