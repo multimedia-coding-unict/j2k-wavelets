@@ -1,25 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="205" viewBox="0 0 760 205">
   <title>Synthesis scaling function and wavelet</title>
-  <desc>The tent peaks at 1 at t = 0. The wavelet peaks at 3/4 at t = 1/2 and reaches −1/4 at t = 0 and t = 1.</desc>
+  <desc>Stems mark the nonzero samples at half-step spacing. The tent has heights 1/2, 1, 1/2. The wavelet has heights −1/8, −1/4, 3/4, −1/4, −1/8.</desc>
   <rect x="1" y="1" width="758" height="203" rx="8" fill="#fff" stroke="#cbd5e1"/>
   <g fill="none" stroke="#e2e8f0">
     <path d="M58 44H342 M58 154H342 M430 44H718 M430 154H718"/>
     <path d="M116 36V164 M284 36V164 M458 36V164 M575 36V164 M614 36V164 M692 36V164"/>
   </g>
   <path d="M58 132H342 M200 36V164 M430 132H718 M536 36V164" fill="none" stroke="#64748b"/>
+  <g fill="none" stroke-width="1.5" stroke-dasharray="4 3">
+    <path d="M158 132V88 M200 132V44 M242 132V88" stroke="#1864ab"/>
+    <path d="M497 132V143 M536 132V154 M575 132V66 M614 132V154 M653 132V143" stroke="#a64415"/>
+  </g>
   <path d="M58 132H116L200 44L284 132H342" fill="none" stroke="#1864ab" stroke-width="3" stroke-linejoin="round"/>
   <path d="M430 132H458L536 154L575 66L614 154L692 132H718" fill="none" stroke="#a64415" stroke-width="3" stroke-linejoin="round"/>
+  <g stroke="#fff" stroke-width="1.5">
+    <g fill="#1864ab">
+      <circle cx="158" cy="88" r="4.5"/>
+      <circle cx="200" cy="44" r="4.5"/>
+      <circle cx="242" cy="88" r="4.5"/>
+    </g>
+    <g fill="#a64415">
+      <circle cx="497" cy="143" r="4.5"/>
+      <circle cx="536" cy="154" r="4.5"/>
+      <circle cx="575" cy="66" r="4.5"/>
+      <circle cx="614" cy="154" r="4.5"/>
+      <circle cx="653" cy="143" r="4.5"/>
+    </g>
+  </g>
   <g font-family="system-ui, sans-serif" font-size="15" fill="#27364a">
     <g text-anchor="middle">
       <text x="200" y="25" font-size="18" font-weight="600">Scaling function φ(t)</text>
       <text x="575" y="25" font-size="18" font-weight="600">Wavelet ψ(t)</text>
       <text x="116" y="184">−1</text>
+      <text x="158" y="184">−½</text>
       <text x="200" y="184">0</text>
+      <text x="242" y="184">½</text>
       <text x="284" y="184">1</text>
       <text x="458" y="184">−1</text>
+      <text x="497" y="184">−½</text>
       <text x="536" y="184">0</text>
       <text x="575" y="184">½</text>
       <text x="614" y="184">1</text>
+      <text x="653" y="184">1½</text>
       <text x="692" y="184">2</text>
     </g>
     <g text-anchor="end">

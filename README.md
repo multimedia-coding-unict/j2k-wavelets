@@ -277,6 +277,9 @@ Read the [contributing guidelines](CONTRIBUTING.md) and the
 testing, benchmarks, and releases. Report security issues as described in
 [SECURITY.md](SECURITY.md).
 
+Use the [wavelet harness](harness/README.md) to export and visualize the CPU
+encoder's wavelet coefficients.
+
 ## License
 
 J2K is distributed under the terms of either the [MIT License](LICENSE-MIT) or

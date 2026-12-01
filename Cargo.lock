@@ -2802,6 +2802,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "fearless_simd",
+ "image",
  "j2k-alloc-probe",
  "j2k-codec-math",
  "j2k-profile",
@@ -2809,6 +2810,8 @@ dependencies = [
  "libm",
  "log",
  "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

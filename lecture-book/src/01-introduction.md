@@ -1,119 +1,159 @@
 # The 5/3 wavelet
 
-The reversible **Le Gall 5/3** wavelet transform lets JPEG 2000 represent an
-image as a coarse approximation plus details at several scales. Start with
-one row or column: split it into even samples \\(e[k]=x[2k]\\) and odd samples
-\\(o[k]=x[2k+1]\\). The even samples already give a rough picture on a grid
-with twice the spacing.
+The **Le Gall 5/3** transform turns a row or column into a coarse
+approximation and a set of details. JPEG 2000 uses its reversible integer
+form. Start with the linear transform to see where the algorithm comes from.
 
-## Predict: what does the coarse grid miss?
+## 1. Analysis and synthesis functions
 
-Estimate each odd sample by linear interpolation between its even neighbors.
-Keep the error as the **detail coefficient**:
+**Analysis** is the forward transform used by the encoder. In the linear
+formulation, the analysis scaling function \\(\tilde\phi\\) extracts coarse
+coefficients, and the analysis wavelet \\(\tilde\psi\\) extracts detail
+coefficients.
 
-\\[
-d[k]=o[k]-\frac{e[k]+e[k+1]}{2}.
-\\]
+**Synthesis** is the inverse transform used by the decoder to reconstruct
+the signal. The coarse coefficients weight shifted copies of the synthesis
+scaling function \\(\phi\\), and the detail coefficients weight shifted
+copies of the synthesis wavelet \\(\psi\\).
 
-![Samples 6 and 8 predict the middle value 7. The actual middle sample is 12,
-giving a detail of +5.](figures/prediction.svg)
+The linear 5/3 transform is **biorthogonal**: the two pairs are different,
+and the analysis functions recover the weights used by synthesis.
 
-For a constant or a straight ramp, the prediction is exact wherever both
-neighbors are present. This cancellation is what **two vanishing moments**
-means for the high-pass filter. A spike or a sharp edge can leave a large
-error.
+Using two pairs gives more design freedom than using the same orthogonal
+pair in both directions. The 5/3 transform keeps all four filters short
+and symmetric, gives zero detail on straight ramps, and uses simple
+tents to interpolate the coarse approximation. The pairs are matched so
+reconstruction is still exact.
 
-## Update: let the detail inform the coarse grid
+## 2. From wavelet functions to convolution
 
-Keeping just the even samples would miss a spike at an odd position. Add a
-quarter of each neighboring detail to get the **coarse coefficient**:
+### The two synthesis functions
 
-\\[
-a[k]=e[k]+\frac{d[k-1]+d[k]}{4}.
-\\]
-
-Why a quarter? On a periodic line of even length, every detail is shared
-between two coarse samples, so half its value goes into the coarse sum.
-The predicted odd samples sum to the same value as the even samples. Thus
-the coarse sum is half the input sum, and the two grids have the same mean.
-
-## Why lifting is easy to reverse
-
-Each **lifting step** changes one branch by adding or subtracting a
-correction computed from the other branch. That other branch stays available
-to compute exactly the same correction on the way back.
-
-```text
-Forward: (e, o) -- predict --> (e, d) -- update --> (a, d)
-Inverse: (a, d) -- undo update --> (e, d) -- undo predict --> (e, o)
-```
-
-In the inverse, subtract the update from the coarse values first. Use the
-recovered even samples to add back the prediction, then interleave.
-
-## JPEG 2000: round each correction
-
-The reversible 5/3 uses these integer corrections inside the same two steps:
+Measure \\(t\\) in coarse-sample spacings. The **scaling function** \\(\phi\\)
+is a triangular tent (a linear B-spline). The **wavelet** \\(\psi\\) adds a
+half-width tent centered at \\(t=1/2\\) and subtracts a quarter of each
+neighboring coarse tent:
 
 \\[
-d[k]=o[k]-\left\lfloor\frac{e[k]+e[k+1]}{2}\right\rfloor,
+\phi(t)=\max(1-|t|,0),
 \qquad
-a[k]=e[k]+\left\lfloor\frac{d[k-1]+d[k]+2}{4}\right\rfloor.
+\psi(t)=\phi(2t-1)-\tfrac14\phi(t)-\tfrac14\phi(t-1).
 \\]
 
-The floor rounds toward negative infinity. Rounding makes the transform
-nonlinear, but the inverse recomputes the same rounded corrections, so it
-recovers the original integers exactly.
+![Both synthesis curves with stems marking their nonzero half-step samples:
+three on the scaling function and five on the wavelet.](figures/synthesis-functions.svg)
 
-## Example: one spike in a short signal
+The dots are the **synthesis taps**: read the nonzero heights from left to
+right at half-step intervals. Every corner lies on this grid, so joining
+the dots and the zero endpoints recovers the curves exactly.
 
-This line starts at coordinate 0.
+### The taps are weights on narrower tents
 
-| Sequence | Samples |
-|---|---|
-| Input \\(x\\) | 2, 4, 6, 12, 8, 7, 6, 6 |
-| Even samples \\(e\\) | 2, 6, 8, 6 |
-| Odd samples \\(o\\) | 4, 12, 7, 6 |
-| Predictions | 4, 7, 7, 6 |
-| Details \\(d\\) | 0, 5, 0, 0 |
-| Coarse coefficients \\(a\\) | 2, 7, 9, 6 |
-
-The detail of 5 adds \\(\lfloor(5+2)/4\rfloor=1\\) to each adjacent even
-sample. At either end of this line, reflect about the endpoint: when a
-neighbor is missing, use the other neighbor twice. Parity comes from JPEG
-2000 component coordinates; with an odd origin, the first sample feeds the
-detail branch.
-
-## Two lifting steps factor the 5/3 filter bank
-
-Return to the unrounded equations. The detail uses three input samples.
-Substitute the two neighboring details into the update and the coarse
-coefficient uses five. Away from the ends, the weights are:
-
-| Analysis filter | Weights on consecutive input samples | Keep outputs at |
-|---|---|---|
-| Low-pass | \\(\tfrac18[-1,2,6,2,-1]\\) | Even positions |
-| High-pass | \\(\tfrac12[-1,2,-1]\\) | Odd positions |
-
-These are the **5/3** taps. Filtering and keeping every other output gives
-the same coefficients as the split, predict, and update. **Lifting** factors
-that filter bank into simpler, individually invertible steps.
-
-## From filters to wavelet functions
-
-On a line without boundaries, view the fine samples as weights on narrow
-tents. Invert one unit coefficient with all others zero. A unit coarse
-coefficient builds a wider tent \\(\phi\\); a unit detail builds a localized
-wavelet \\(\psi\\). Moving the unit coefficient shifts its shape. By linearity,
-the inverse adds those shapes with the coefficient weights:
+The scaling function also satisfies a two-scale equation:
 
 \\[
-f(t)=\sum_k a[k]\phi(t-k)+\sum_k d[k]\psi(t-k),
+\phi(t)=\tfrac12\phi(2t+1)+\phi(2t)+\tfrac12\phi(2t-1).
 \\]
 
-where \\(t\\) is measured in coarse-sample spacings. This is a change of
-basis: the dual [analysis functions](04-analysis-functions.md) pick out the
-weights by inner products, and the [synthesis functions](03-synthesis-functions.md)
-build the signal. Split the coarse coefficients again to get wider wavelets
-at the next scale. The fixed-shape expansion applies to unrounded lifting,
-where superposition holds.
+![Three half-width tents, with heights 1/2, 1, and 1/2, add to give the
+original tent.](figures/refinement.svg)
+
+The three weights are the synthesis low-pass taps. Applying the same
+equation to the two coarse tents in \\(\psi\\) gives the five synthesis
+high-pass weights, centered at \\(t=1/2\\).
+
+### Convolve, then downsample
+
+The **analysis filters** give the coefficients. The name **5/3** counts
+their taps. For comparison, here are all four filters of the linear
+transform, with taps listed left to right around each filter's center.
+
+| Filter | Taps | Center |
+|---|---|---|
+| Analysis low-pass \\(h\\) | \\(\tfrac18[-1,2,6,2,-1]\\) | Even |
+| Analysis high-pass \\(g\\) | \\(\tfrac12[-1,2,-1]\\) | Odd |
+| Synthesis low-pass | \\(\tfrac12[1,2,1]\\) | Even |
+| Synthesis high-pass | \\(\tfrac18[-1,-2,6,-2,-1]\\) | Odd |
+
+Convolution slides a filter along \\(x[n]\\) and forms a weighted sum at each
+position: \\((h\ast x)[n]=\sum_m h[m]x[n-m]\\), and likewise for \\(g\\).
+Downsampling keeps only the outputs at the indicated parity for each
+analysis filter. Away from the ends:
+
+\\[
+\begin{aligned}
+a[k]&=(h\ast x)[2k]
+     =\frac{-x[2k-2]+2x[2k-1]+6x[2k]+2x[2k+1]-x[2k+2]}{8},\\\\
+d[k]&=(g\ast x)[2k+1]
+     =\frac{-x[2k]+2x[2k+1]-x[2k+2]}{2}.
+\end{aligned}
+\\]
+
+For example, take \\(x=(2,4,6,12,8,\ldots)\\) starting at index 0. The low-pass
+filter centered on 6 gives \\(a[1]=(-2+8+36+24-8)/8=7.25\\). The high-pass
+filter centered on 12 gives \\(d[1]=(-6+24-8)/2=5\\).
+
+On a constant or a straight ramp the high-pass sum is zero: the filter has
+**two vanishing moments**.
+
+## 3. Reconstruct and measure with wavelet functions
+
+### From coefficients to a curve
+
+On a line without boundaries, the linear synthesis expansion is
+
+\\[
+f(t)=\sum_k a[k]\phi(t-k)+\sum_k d[k]\psi(t-k).
+\\]
+
+Here \\(a[0]=2\\), \\(a[1]=4\\), and \\(d[0]=4\\); the other coefficients are zero.
+
+![The approximation connects the two coarse values. Adding the detail
+raises the midpoint from 3 to 6 and lowers the adjacent coarse values
+by 1.](figures/weighted-sum.svg)
+
+Sampling at \\(t=n/2\\) gives the reconstructed samples. Set \\(d[0]=0\\) and
+only the dashed approximation remains.
+
+### The dual analysis functions
+
+In the expansion above, \\(a[k]\\) is the inner product of \\(f\\) with
+\\(\tilde\phi(t-k)\\), and \\(d[k]\\) uses \\(\tilde\psi(t-k)\\). For example,
+\\(\langle\phi(t-k),\tilde\phi(t-\ell)\rangle=\delta_{k\ell}\\):
+the matched analysis function selects its synthesis coefficient.
+
+The analysis scaling function has unit integral. Its two-scale weights
+are twice the analysis low-pass taps, compensating for the halved widths.
+The analysis wavelet uses twice the high-pass taps:
+
+\\[
+\begin{aligned}
+\tilde\phi(t)&=\sum_{n=-2}^{2} m[n]\tilde\phi(2t-n),
+& m&=\tfrac14[-1,2,6,2,-1],\\\\
+\tilde\psi(t)&=-\tilde\phi(2t)+2\tilde\phi(2t-1)-\tilde\phi(2t-2).
+\end{aligned}
+\\]
+
+![Cascade estimates of the two dual functions after one and seven
+refinements. The scaling function is symmetric about 0 and the wavelet
+about 1/2.](figures/analysis-functions.svg)
+
+The plots use different vertical scales. Start with a unit-area tent and
+apply the scaling equation once for the dashed curves and seven times for
+the solid curves (the **cascade algorithm**). At each stage, combine three
+shifted copies of the scaling estimate at half width to get the wavelet.
+
+### Repeat at a coarser scale
+
+Split the coarse coefficients again to get the next level. With \\(u\\) in
+original-sample spacings, the level-\\(j\\) shapes use the argument
+\\(2^{-j}u-k\\): each new level doubles their width. After \\(J\\) levels,
+the expansion is
+
+\\[
+f(u)=\sum_k a_J[k]\phi(2^{-J}u-k)
+    +\sum_{j=1}^{J}\sum_k d_j[k]\psi(2^{-j}u-k).
+\\]
+
+[Lifting](02-lifting.md) computes the same linear transform in two steps
+and lets JPEG 2000 adapt it to reversible integer arithmetic.

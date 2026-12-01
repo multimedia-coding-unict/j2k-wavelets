@@ -38,6 +38,7 @@ reasonix.toml
 
 # Local dependencies, build outputs, and caches
 /lecture-book/book/
+/results/
 node_modules/
 .venv*/
 .pytest_cache/

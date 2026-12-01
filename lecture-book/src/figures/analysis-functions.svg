@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="226" viewBox="0 0 760 226">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="252" viewBox="0 0 760 252">
   <title>Numerical approximations of the analysis scaling function and wavelet</title>
-  <desc>Seven cascade iterations from a unit-area tent, sampled every 1/32 in t. The two panels have different vertical scales.</desc>
-  <rect x="1" y="1" width="758" height="224" rx="8" fill="#fff" stroke="#cbd5e1"/>
+  <desc>Dashed curves use one refinement from a unit-area tent; solid curves use seven, sampled every 1/32 in t. The two panels have different vertical scales.</desc>
+  <rect x="1" y="1" width="758" height="250" rx="8" fill="#fff" stroke="#cbd5e1"/>
   <g fill="none" stroke="#e2e8f0">
     <path d="M58 46H342 M58 94H342 M58 190H342 M430 41H718 M430 86H718 M430 176H718"/>
     <path d="M72 34V193 M136 34V193 M264 34V193 M328 34V193 M455 34V193 M575 34V193 M615 34V193 M695 34V193"/>
@@ -32,7 +32,17 @@
       <use href="#wavelet-half" transform="translate(1150) scale(-1 1)"/>
     </g>
   </g>
+  <g fill="none" stroke="#475569" stroke-width="2" stroke-dasharray="5 3" stroke-linejoin="round">
+    <path d="M104 142L136 148L168 130L200 106L232 130L264 148L296 142"/>
+    <path d="M475 131L495 129.125L515 134.75L535 146L555 127.25L575 104.75
+      L595 127.25L615 146L635 134.75L655 129.125L675 131"/>
+    <path d="M193 232H225"/>
+  </g>
+  <path d="M400 232H414" stroke="#1864ab" stroke-width="2.25"/>
+  <path d="M418 232H432" stroke="#a64415" stroke-width="2.25"/>
   <g font-family="system-ui, sans-serif" font-size="15" fill="#27364a">
+    <text x="235" y="237">After 1 refinement</text>
+    <text x="442" y="237">After 7 refinements</text>
     <g text-anchor="middle">
       <text x="200" y="25" font-size="18" font-weight="600">Analysis scaling function</text>
       <text x="575" y="25" font-size="18" font-weight="600">Analysis wavelet</text>

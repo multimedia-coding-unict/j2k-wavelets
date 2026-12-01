@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Encode PNG inputs and export the JPEG 2000 encoder's wavelet coefficients.
+
+use std::collections::HashSet;
+use std::env;
+use std::error::Error;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use image::{codecs::png, ImageEncoder as _, ImageFormat};
+use j2k_native::{DecodeSettings, EncodeOptions, Image};
+use serde_json::json;
+
+#[path = "wavelet_harness/pyramid.rs"]
+mod pyramid;
+use pyramid::{write_json, Pyramid};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const USAGE: &str = "\
+Usage: harness/run_harness.sh [--out DIR] [--mode 53|97|sweep | --sweep]
+                              [--levels N] [--no-mct] INPUT...
+
+Encode PNG files as classic JPEG 2000 and export each component's forward
+wavelet pyramid. Directories are searched recursively for PNG files.
+Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
+";
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Reversible,
+    Irreversible,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reversible => "53",
+            Self::Irreversible => "97",
+        }
+    }
+
+    fn transform(self) -> &'static str {
+        match self {
+            Self::Reversible => "5/3",
+            Self::Irreversible => "9/7",
+        }
+    }
+}
+
+struct Args {
+    out: PathBuf,
+    modes: &'static [Mode],
+    levels: u8,
+    use_mct: bool,
+    inputs: Vec<PathBuf>,
+}
+
+impl Args {
+    fn parse() -> Result<Option<Self>> {
+        let defaults = EncodeOptions::default();
+        let mut args = Self {
+            out: "results".into(),
+            modes: &[Mode::Reversible],
+            levels: defaults.num_decomposition_levels,
+            use_mct: defaults.use_mct,
+            inputs: Vec::new(),
+        };
+        let mut raw = env::args_os().skip(1);
+        while let Some(arg) = raw.next() {
+            let mut value = || {
+                raw.next()
+                    .ok_or_else(|| format!("{} needs a value", arg.display()))
+            };
+            match arg.to_str() {
+                Some("-h" | "--help") => return Ok(None),
+                Some("--out") => args.out = value()?.into(),
+                Some("--levels") => {
+                    args.levels = value()?
+                        .to_str()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--levels needs an integer in 0..=255")?;
+                }
+                Some("--mode") => {
+                    args.modes = match value()?.to_str() {
+                        Some("53") => &[Mode::Reversible],
+                        Some("97") => &[Mode::Irreversible],
+                        Some("sweep") => &[Mode::Reversible, Mode::Irreversible],
+                        _ => return Err("--mode must be 53, 97, or sweep".into()),
+                    };
+                }
+                Some("--sweep") => args.modes = &[Mode::Reversible, Mode::Irreversible],
+                Some("--no-mct") => args.use_mct = false,
+                Some("--") => {
+                    args.inputs.extend(raw.map(PathBuf::from));
+                    break;
+                }
+                Some(flag) if flag.starts_with('-') => {
+                    return Err(format!("unknown option {flag}").into());
+                }
+                _ => args.inputs.push(arg.into()),
+            }
+        }
+        if args.inputs.is_empty() {
+            return Err("give at least one PNG file or directory (see --help)".into());
+        }
+        Ok(Some(args))
+    }
+}
+
+fn collect_pngs(path: &Path, out: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if path == out {
+        return Ok(());
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_pngs(&path, out, files)?;
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn input_jobs(input: &Path, out: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let path = input.canonicalize()?;
+    if path.is_file() {
+        return Ok(Vec::from([(path, out.join(image_stem(input)?))]));
+    }
+    let folder = path.file_name().ok_or("input directory has no name")?;
+    let mut files = Vec::new();
+    collect_pngs(&path, out, &mut files)?;
+    if files.is_empty() {
+        return Err("no PNG files found".into());
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|file| {
+            let relative = file.strip_prefix(&path)?;
+            let destination = out
+                .join(folder)
+                .join(relative.with_file_name(image_stem(relative)?));
+            Ok((file, destination))
+        })
+        .collect()
+}
+
+fn image_stem(path: &Path) -> Result<&OsStr> {
+    path.file_stem()
+        .filter(|stem| Path::new(stem).file_name() == Some(*stem))
+        .ok_or_else(|| "input has no usable filename stem".into())
+}
+
+struct Source {
+    width: u32,
+    height: u32,
+    color: image::ColorType,
+    pixels: Vec<u8>,
+}
+
+impl Source {
+    fn read(path: &Path) -> Result<Self> {
+        let image = image::ImageReader::with_format(
+            std::io::BufReader::new(File::open(path)?),
+            ImageFormat::Png,
+        )
+        .decode()?;
+        let (width, height, color) = (image.width(), image.height(), image.color());
+        let mut pixels = image.into_bytes();
+        swap_sample_endianness(color, &mut pixels);
+        Ok(Self {
+            width,
+            height,
+            color,
+            pixels,
+        })
+    }
+
+    fn bit_depth(&self) -> u8 {
+        (self.color.bytes_per_pixel() / self.color.channel_count()) * 8
+    }
+
+    fn channel_names(&self, mct: bool) -> &[&'static str] {
+        match (self.color.channel_count(), mct) {
+            (1, _) => &["Gray"],
+            (2, _) => &["Gray", "Alpha"],
+            (3, true) => &["Y", "Cb", "Cr"],
+            (4, true) => &["Y", "Cb", "Cr", "Alpha"],
+            (3, false) => &["R", "G", "B"],
+            _ => &["R", "G", "B", "Alpha"],
+        }
+    }
+}
+
+fn swap_sample_endianness(color: image::ColorType, pixels: &mut [u8]) {
+    // The image crate uses native-endian pixels; the codec uses little-endian.
+    if cfg!(target_endian = "big") && color.bytes_per_pixel() == color.channel_count() * 2 {
+        for sample in pixels.as_chunks_mut::<2>().0 {
+            sample.swap(0, 1);
+        }
+    }
+}
+
+fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
+    let components = source.color.channel_count();
+    let reversible = matches!(mode, Mode::Reversible);
+    let use_mct = args.use_mct && components >= 3;
+    let options = EncodeOptions {
+        reversible,
+        num_decomposition_levels: args.levels,
+        use_mct,
+        use_ht_block_coding: false,
+        tile_size: None,
+        ..EncodeOptions::default()
+    };
+    let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
+    let encoded = j2k_native::encode_with_accelerator(
+        &source.pixels,
+        source.width,
+        source.height,
+        u16::from(components),
+        source.bit_depth(),
+        false,
+        &options,
+        &mut pyramid,
+    )?;
+    let mut decoded = Image::new(&encoded, &DecodeSettings::strict())?.decode_native()?;
+    if decoded.width != source.width
+        || decoded.height != source.height
+        || decoded.bit_depth != source.bit_depth()
+        || decoded.num_components != u16::from(components)
+        || decoded.data.len() != source.pixels.len()
+    {
+        return Err("decoded image layout differs from the input".into());
+    }
+    let exact = decoded.data == source.pixels;
+    if reversible && !exact {
+        return Err("reversible round-trip did not reproduce the input samples".into());
+    }
+
+    pyramid.write(
+        &dir.join("debug"),
+        mode.transform(),
+        source.bit_depth(),
+        source.channel_names(use_mct),
+    )?;
+    fs::write(dir.join("encoded.j2c"), &encoded)?;
+    swap_sample_endianness(source.color, &mut decoded.data);
+    let mut png_file = BufWriter::new(File::create(dir.join("decoded.png"))?);
+    png::PngEncoder::new(&mut png_file).write_image(
+        &decoded.data,
+        source.width,
+        source.height,
+        source.color.into(),
+    )?;
+    png_file.flush()?;
+
+    let image_area = f64::from(source.width) * f64::from(source.height);
+    let bytes = u32::try_from(encoded.len())?;
+    let bpp = 8.0 * f64::from(bytes) / image_area;
+    write_json(
+        &dir.join("summary.json"),
+        &json!({
+            "width": source.width,
+            "height": source.height,
+            "bit_depth": source.bit_depth(),
+            "components": components,
+            "transform": mode.transform(),
+            "color_transform": if !use_mct { "none" } else if reversible { "RCT" } else { "ICT" },
+            "levels": pyramid.levels,
+            "encoded_bytes": bytes,
+            "bits_per_pixel": bpp,
+            "round_trip_exact": exact
+        }),
+    )?;
+    println!(
+        "{}: {} levels, {bytes} bytes, {bpp:.3} bits/pixel",
+        dir.display(),
+        pyramid.levels
+    );
+    Ok(())
+}
+
+fn run(args: &Args) -> Result<ExitCode> {
+    fs::create_dir_all(&args.out)?;
+    let out = args.out.canonicalize()?;
+    let mut destinations = HashSet::new();
+    let mut status = ExitCode::SUCCESS;
+    for input in &args.inputs {
+        let jobs = match input_jobs(input, &out) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                eprintln!("{}: {error}", input.display());
+                status = ExitCode::FAILURE;
+                continue;
+            }
+        };
+        for (path, dir) in jobs {
+            if !destinations.insert(dir.clone()) {
+                eprintln!(
+                    "{}: output path {} already used",
+                    path.display(),
+                    dir.display()
+                );
+                status = ExitCode::FAILURE;
+                continue;
+            }
+            let source = match Source::read(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    eprintln!("{}: {error}", path.display());
+                    status = ExitCode::FAILURE;
+                    continue;
+                }
+            };
+            for &mode in args.modes {
+                if let Err(error) = export(&source, &dir.join(mode.name()), mode, args) {
+                    eprintln!("{} ({}): {error}", path.display(), mode.transform());
+                    status = ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+fn main() -> ExitCode {
+    match Args::parse().and_then(|args| {
+        if let Some(args) = args {
+            run(&args)
+        } else {
+            print!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }) {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

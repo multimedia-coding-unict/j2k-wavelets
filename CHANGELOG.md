@@ -62,6 +62,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
+- The wavelet harness exports the CPU encoder's pre-quantization 5/3 and 9/7
+  coefficient pyramids as PNG maps and raw samples.
+
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the
   nominal bitplane range, fixing failures on high-contrast 8- and 12-bit
