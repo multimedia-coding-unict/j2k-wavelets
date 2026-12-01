@@ -62,8 +62,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 ### Encoding
 
-- The wavelet harness exports the CPU encoder's pre-quantization 5/3 and 9/7
-  coefficient pyramids as PNG maps and raw samples.
+- The wavelet harness exports the CPU encoder's 5/3 and 9/7 coefficient
+  pyramids before and after quantization as grayscale PNG maps and raw samples.
+  It also writes combined component maps and a quantization difference image.
 
 - **Breaking:** `j2k_native::EncodeOptions` has a new public field,
   `reversible_deadzone_quantization`, which enables deadzone quantization

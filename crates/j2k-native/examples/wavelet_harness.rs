@@ -25,8 +25,8 @@ const USAGE: &str = "\
 Usage: harness/run_harness.sh [--out DIR] [--mode 53|53d|97|sweep | --sweep]
                               [--scale S] [--levels N] [--no-mct] INPUT...
 
-Encode PNG files as classic JPEG 2000 and export each component's forward
-wavelet pyramid. Directories are searched recursively for PNG files.
+Encode PNG files as classic JPEG 2000 and export wavelet pyramids before and
+after quantization, plus a difference map. Directories are searched for PNGs.
 Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
 quantization scale for 53d or 97 (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
@@ -309,7 +309,7 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
 
     pyramid.write(
         &dir.join("debug"),
-        mode.transform(),
+        mode,
         source.bit_depth(),
         source.channel_names(use_mct),
     )?;

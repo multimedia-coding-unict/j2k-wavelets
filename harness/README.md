@@ -35,14 +35,23 @@ results/image/53/
   decoded.png
   summary.json
   debug/
-    pyramid.json
-    component-0.png
-    component-0.f32le
-    ...                       one map and one coefficient plane per component
+    unquantized/
+      pyramid.json
+      components.png
+      component-0.png
+      component-0.f32le
+      ...
+    quantized/
+      pyramid.json
+      components.png
+      component-0.png
+      component-0.i32le
+      ...
+    diff.png
 ```
 
 The harness captures the staged CPU encoder's coefficients after level shifting
-and any color transform, and before quantization. It decodes the resulting
+and any color transform, both before and after quantization. It decodes the resulting
 classic single-tile codestream and checks that `53` and `53d` at scale 1
 reproduce the input samples exactly. `summary.json` records size, bits per
 pixel, quantization mode and scale, whether the samples matched exactly,
@@ -50,13 +59,23 @@ and PSNR in dB across all channels (`null` for an exact match).
 
 Each map is the size of its component. Resolution 0 is the coarsest LL in the
 top left. Each split places HL to the right of LL, LH below it, and HH to the
-lower right. Higher resolution indices show finer details. LL uses linear
-grayscale; detail bands use gray for zero, blue for positive, and orange for
-negative, with log-scaled magnitude. Each band is scaled independently to its
-own maximum absolute coefficient.
+lower right. Higher resolution indices show finer details. In each grayscale
+map, zero is mid-gray, negative coefficients shade toward black, and positive
+coefficients shade toward white. The quantized maps show reconstructed
+coefficients in the original units: nonzero 9/7 values use the bin midpoint,
+and 5/3 values use the bin index times the step. LL scales magnitude linearly;
+detail bands scale it logarithmically. Both maps use the maximum absolute
+unquantized coefficient in each band, so the scale stays fixed across runs
+that only vary `--scale`.
 
-`pyramid.json` gives the component names, band rectangles in the maps, and
-the coefficient ranges. The `.f32le` files contain the unscaled coefficients
-in the same layout: little-endian 32-bit floats in row-major order, without
-a header. For example, load a plane with NumPy using
-`np.fromfile(path, dtype="<f4").reshape(height, width)`.
+Each `components.png` places all component maps side by side in channel order
+with 8-pixel black borders and gutters. `diff.png` uses the same layout and
+per-band scaling to show the absolute coefficient error. Black means no
+visible difference; brighter pixels show larger errors.
+
+`pyramid.json` gives the component names, band rectangles, and coefficient
+ranges, plus the step size for each quantized band. The `.f32le` files store
+unquantized 32-bit floats; the `.i32le` files store signed 32-bit quantizer
+outputs. Both are little-endian and row-major with no header. To load a plane
+in NumPy, use `np.fromfile(path, dtype="<f4").reshape(height, width)` for
+unquantized coefficients or `dtype="<i4"` for quantized coefficients.
