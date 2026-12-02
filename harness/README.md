@@ -55,7 +55,12 @@ and any color transform, both before and after quantization. It decodes the resu
 classic single-tile codestream and checks that `53` and `53d` at scale 1
 reproduce the input samples exactly. `summary.json` records size, bits per
 pixel, quantization mode and scale, whether the samples matched exactly,
-and PSNR in dB across all channels (`null` for an exact match).
+and PSNR in dB across all channels (`null` for an exact match). It also
+records CPU wall time in milliseconds: `encode_ms` measures a separate
+encode without wavelet capture, and `decode_ms` includes codestream parsing
+and native decode. The timings exclude PNG I/O, PSNR calculation, and
+debug output. `--timing-runs N` (default: 1) records `N` in the summary and,
+for `N` greater than 1, reports the median after a warm-up for each operation.
 
 Each map is the size of its component. Resolution 0 is the coarsest LL in the
 top left. Each split places HL to the right of LL, LH below it, and HH to the
@@ -87,23 +92,21 @@ image. Use `--no-mct` on both runs to keep the color channels the same:
 
 ```bash
 image=.local/test_images/kodak/1.png  # or another PNG
-OUT_DIR=results/9-7 harness/97_sweep.sh --no-mct -- "$image"
-for scale in 1 2 4 8 16 32; do
-    harness/run_harness.sh --mode 53d --no-mct --scale "$scale" \
-        --out "results/5-3-deadzone/scale-$scale" -- "$image"
+for mode in 53d 97; do
+    for scale in 1 2 4 8 16 32; do
+        harness/run_harness.sh --mode "$mode" --no-mct --scale "$scale" \
+            --out "results/comparison/$mode/scale-$scale" -- "$image"
+    done
 done
-harness/compare_bpp_psnr.py results/5-3-deadzone results/9-7 > results/comparison.csv
+harness/compare_bpp_psnr.py results/comparison/53d results/comparison/97 > results/comparison.csv
 ```
-
-By default, `97_sweep.sh` uses the Kodak image shown above and writes under
-`.local/results/kodak01-97`. It also accepts multiple PNGs or input directories
-and `--levels N`. Use a fresh `OUT_DIR` for a different set of inputs.
 
 The comparison script reads `summary.json` files recursively and writes
 the measured points in order of increasing bits per pixel within each
-image and mode. Use the same input paths for both sweeps so their per-image
-results line up. Add `--plot results/comparison.svg` with Matplotlib installed
-to plot one panel per image. Exact matches are `inf` in the CSV and are left
-off the plot. Compare PSNR at similar measured bit rates: the scale is an
-absolute step for `53d` and a multiplier for `97`, so equal scales do not
-give equal rates.
+image and mode. Timing columns are blank for older summaries. Use a fresh
+output directory for a different sweep, and use the same input paths for
+both modes so their per-image results line up. Add `--plot results/comparison.svg`
+with Matplotlib installed to plot PSNR versus bit rate, one panel per image.
+Exact matches are `inf` in the CSV and are left off the plot. Compare PSNR
+at similar measured bit rates: the scale is an absolute step for `53d` and
+a multiplier for `97`, so equal scales do not give equal rates.

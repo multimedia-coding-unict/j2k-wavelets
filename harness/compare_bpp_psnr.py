@@ -22,6 +22,9 @@ class Point:
     scale: float | None
     bpp: float
     psnr: float
+    encode_ms: float | None
+    decode_ms: float | None
+    timing_runs: int | None
 
 
 def read_points(root: Path) -> list[Point]:
@@ -35,10 +38,18 @@ def read_points(root: Path) -> list[Point]:
             bpp = data["bits_per_pixel"]
             psnr = data["psnr_db"]
             scale = data.get("quantization_scale")
+            encode_ms = data.get("encode_ms")
+            decode_ms = data.get("decode_ms")
+            timing_runs = data.get("timing_runs")
             if not math.isfinite(bpp) or bpp <= 0:
                 raise ValueError("bits_per_pixel must be finite and positive")
             if psnr is not None and not math.isfinite(psnr):
                 raise ValueError("psnr_db must be finite or null for an exact match")
+            for name, duration in (("encode_ms", encode_ms), ("decode_ms", decode_ms)):
+                if duration is not None and (not math.isfinite(duration) or duration < 0):
+                    raise ValueError(f"{name} must be finite and nonnegative")
+            if timing_runs is not None and (type(timing_runs) is not int or timing_runs < 1):
+                raise ValueError("timing_runs must be a positive integer")
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
 
@@ -48,7 +59,10 @@ def read_points(root: Path) -> list[Point]:
         if len(parts) > 1 and parts[0].startswith("scale-"):
             parts.pop(0)
         image = Path(*parts).as_posix()
-        points.append(Point(image, mode, run, scale, bpp, math.inf if psnr is None else psnr))
+        psnr = math.inf if psnr is None else psnr
+        points.append(
+            Point(image, mode, run, scale, bpp, psnr, encode_ms, decode_ms, timing_runs)
+        )
 
     if not points:
         raise ValueError(f"{root}: no summary.json files found")
@@ -108,11 +122,19 @@ def main() -> None:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(("directory", "image", "mode", "run", "scale", "bits_per_pixel", "psnr_db"))
+    writer.writerow(
+        (
+            "directory", "image", "mode", "run", "scale", "bits_per_pixel", "psnr_db",
+            "encode_ms", "decode_ms", "timing_runs",
+        )
+    )
     for root, points in runs:
         for point in points:
             writer.writerow(
-                (root, point.image, point.mode, point.run, point.scale, point.bpp, point.psnr)
+                (
+                    root, point.image, point.mode, point.run, point.scale, point.bpp, point.psnr,
+                    point.encode_ms, point.decode_ms, point.timing_runs,
+                )
             )
 
 

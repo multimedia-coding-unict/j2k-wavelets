@@ -8,11 +8,16 @@ use std::error::Error;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use image::{codecs::png, ImageEncoder as _, ImageFormat};
-use j2k_native::{DecodeSettings, EncodeOptions, Image};
+use j2k_native::{
+    CpuOnlyJ2kEncodeStageAccelerator, DecodeSettings, EncodeOptions, Image,
+    J2kEncodeStageAccelerator,
+};
 use serde_json::json;
 
 #[path = "wavelet_harness/pyramid.rs"]
@@ -23,12 +28,14 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "\
 Usage: harness/run_harness.sh [--out DIR] [--mode 53|53d|97|sweep | --sweep]
-                              [--scale S] [--levels N] [--no-mct] INPUT...
+                              [--scale S] [--levels N] [--no-mct]
+                              [--timing-runs N] INPUT...
 
 Encode PNG files as classic JPEG 2000 and export wavelet pyramids before and
 after quantization, plus a difference map. Directories are searched for PNGs.
 Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
 quantization scale for 53d or 97 (default: 1).
+--timing-runs takes the median of N CPU encode and decode timings (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
 ";
 
@@ -62,6 +69,7 @@ struct Args {
     levels: u8,
     scale: Option<f32>,
     use_mct: bool,
+    timing_runs: NonZeroUsize,
     inputs: Vec<PathBuf>,
 }
 
@@ -74,6 +82,7 @@ impl Args {
             levels: defaults.num_decomposition_levels,
             scale: None,
             use_mct: defaults.use_mct,
+            timing_runs: NonZeroUsize::MIN,
             inputs: Vec::new(),
         };
         let mut raw = env::args_os().skip(1);
@@ -111,6 +120,12 @@ impl Args {
                 }
                 Some("--sweep") => args.modes = &[Mode::Reversible, Mode::Irreversible],
                 Some("--no-mct") => args.use_mct = false,
+                Some("--timing-runs") => {
+                    args.timing_runs = value()?
+                        .to_str()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--timing-runs needs a positive integer")?;
+                }
                 Some("--") => {
                     args.inputs.extend(raw.map(PathBuf::from));
                     break;
@@ -211,6 +226,23 @@ impl Source {
         (self.color.bytes_per_pixel() / self.color.channel_count()) * 8
     }
 
+    fn encode(
+        &self,
+        options: &EncodeOptions,
+        accelerator: &mut impl J2kEncodeStageAccelerator,
+    ) -> j2k_native::EncodeResult<Vec<u8>> {
+        j2k_native::encode_with_accelerator(
+            &self.pixels,
+            self.width,
+            self.height,
+            u16::from(self.color.channel_count()),
+            self.bit_depth(),
+            false,
+            options,
+            accelerator,
+        )
+    }
+
     fn psnr_db(&self, decoded: &[u8]) -> f64 {
         let depth = self.bit_depth();
         let squared_error = if depth == 8 {
@@ -259,6 +291,24 @@ fn swap_sample_endianness(color: image::ColorType, pixels: &mut [u8]) {
     }
 }
 
+fn time_runs<T>(runs: NonZeroUsize, mut run: impl FnMut() -> Result<T>) -> Result<(T, f64)> {
+    if runs.get() > 1 {
+        run()?;
+    }
+    let start = Instant::now();
+    let output = run()?;
+    let mut times = vec![start.elapsed()];
+    for _ in 1..runs.get() {
+        let start = Instant::now();
+        let _output = run()?;
+        times.push(start.elapsed());
+    }
+    times.sort_unstable();
+    let low = times[(times.len() - 1) / 2].as_secs_f64();
+    let high = times[times.len() / 2].as_secs_f64();
+    Ok((output, low.midpoint(high) * 1_000.0))
+}
+
 fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let components = source.color.channel_count();
     let reversible = !matches!(mode, Mode::Irreversible);
@@ -279,18 +329,15 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
         tile_size: None,
         ..defaults
     };
+    let (_, encode_ms) = time_runs(args.timing_runs, || {
+        Ok(source.encode(&options, &mut CpuOnlyJ2kEncodeStageAccelerator)?)
+    })?;
     let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
-    let encoded = j2k_native::encode_with_accelerator(
-        &source.pixels,
-        source.width,
-        source.height,
-        u16::from(components),
-        source.bit_depth(),
-        false,
-        &options,
-        &mut pyramid,
-    )?;
-    let mut decoded = Image::new(&encoded, &DecodeSettings::strict())?.decode_native()?;
+    let encoded = source.encode(&options, &mut pyramid)?;
+    let settings = DecodeSettings::strict();
+    let (mut decoded, decode_ms) = time_runs(args.timing_runs, || {
+        Ok(Image::new(&encoded, &settings)?.decode_native()?)
+    })?;
     if decoded.width != source.width
         || decoded.height != source.height
         || decoded.bit_depth != source.bit_depth()
@@ -341,12 +388,15 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
             "levels": pyramid.levels,
             "encoded_bytes": bytes,
             "bits_per_pixel": bpp,
+            "encode_ms": encode_ms,
+            "decode_ms": decode_ms,
+            "timing_runs": args.timing_runs.get(),
             "round_trip_exact": exact,
             "psnr_db": psnr_db
         }),
     )?;
     println!(
-        "{}: {} levels, {bytes} bytes, {bpp:.3} bits/pixel",
+        "{}: {} levels, {bytes} bytes, {bpp:.3} bits/pixel, encode {encode_ms:.2} ms, decode {decode_ms:.2} ms",
         dir.display(),
         pyramid.levels
     );
