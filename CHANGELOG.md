@@ -74,7 +74,8 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   multiple runs.
 
 - The wavelet harness's `--wavelet-only` option compares 5/3 and 9/7
-  with the same deadzone step and reconstruction rule and no color transform.
+  with the same deadzone step and reconstruction rule, applying the
+  reversible color transform to the input pixels before encoding.
 
 - **Breaking:** `j2k_native::EncodeOptions` has a new public field,
   `reversible_deadzone_quantization`, which enables deadzone quantization

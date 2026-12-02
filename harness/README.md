@@ -88,13 +88,17 @@ unquantized coefficients or `dtype="<i4"` for quantized coefficients.
 ## Comparing rate and distortion
 
 Use `--wavelet-only` with `--mode 53d` and `--mode 97` to hold quantization
-and color processing fixed. Both modes code the original channels without a
-color transform. `--scale` is the same absolute deadzone step in every band,
-in each wavelet's native coefficient units. It must be an exactly representable
-whole number between 1 and `2^bit_depth`. Both modes reconstruct each
-coefficient as the signed bin index times the step. This applies to the
-harness's `decoded.png`, PSNR, and quantized maps; a regular decoder uses
-the bin midpoint for the 9/7 codestream. Both modes write PLT packet lengths.
+and color processing fixed. Both modes apply the reversible color transform
+(RCT) to the input pixels before encoding: luma is stored biased by 128 and
+chroma by 256 as unsigned components at one extra bit of depth. Images with
+fewer than three channels keep coding their channels directly. `--scale` is
+the same absolute deadzone step in every band, in each wavelet's native
+coefficient units. It must be an exactly representable whole number between
+1 and `2^bit_depth`. Both modes reconstruct each coefficient as the signed
+bin index times the step, apply the inverse RCT, and clip the samples to the
+source depth. This applies to the harness's `decoded.png`, PSNR, and
+quantized maps; a regular decoder uses the bin midpoint for the 9/7
+codestream. Both modes write PLT packet lengths.
 
 ```bash
 image=.local/test_images/kodak/1.png  # or another PNG

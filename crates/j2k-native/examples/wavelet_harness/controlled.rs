@@ -11,8 +11,20 @@ use super::{Result, Source};
 
 pub(super) const GUARD_BITS: u8 = 2;
 
-pub(super) fn profile(source: &Source, levels: u8, step: f32) -> Result<Vec<Vec<f32>>> {
-    let bit_depth = source.bit_depth();
+/// The component layout the harness encodes and decodes.
+pub(super) struct Layout {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) components: usize,
+    pub(super) depth: u8,
+}
+
+pub(super) fn profile(
+    source: &Source,
+    bit_depth: u8,
+    levels: u8,
+    step: f32,
+) -> Result<Vec<Vec<f32>>> {
     let levels = levels.min(j2k_types::encode_geometry::maximum_decomposition_levels(
         source.width,
         source.height,
@@ -132,24 +144,27 @@ impl HtCodeBlockDecoder for BinEdgeDecoder {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "rounded PNG samples saturate to u16 before clipping to the source depth"
+    reason = "rounded plane samples clip to the layout depth before packing"
 )]
-pub(super) fn decode(source: &Source, encoded: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn decode(layout: &Layout, encoded: &[u8]) -> Result<Vec<u8>> {
     let image = Image::new(encoded, &DecodeSettings::strict())?;
     let mut context = DecoderContext::default();
     let decoded =
         image.decode_components_with_ht_decoder(&mut context, &mut BinEdgeDecoder::default())?;
-    let components = usize::from(source.color.channel_count());
-    let depth = source.bit_depth();
-    let sample_bytes = usize::from(depth / 8);
+    let components = layout.components;
+    let depth = layout.depth;
+    let sample_bytes = usize::from(depth.div_ceil(8));
     let pixel_bytes = components * sample_bytes;
-    let sample_count = source.pixels.len() / pixel_bytes;
-    let max_value = u16::MAX >> (16 - depth);
-    let dimensions = (source.width, source.height);
+    let sample_count = usize::try_from(u64::from(layout.width) * u64::from(layout.height))
+        .map_err(|_| {
+            "decoded image layout is too large for the harness output buffer".to_string()
+        })?;
+    let max_value = (1_i64 << depth) - 1;
+    let dimensions = (layout.width, layout.height);
     if decoded.dimensions() != dimensions || decoded.planes().len() != components {
         return Err("decoded image layout differs from the input".into());
     }
-    let mut output = vec![0; source.pixels.len()];
+    let mut output = vec![0; sample_count * pixel_bytes];
     for (channel, plane) in decoded.planes().iter().enumerate() {
         if plane.dimensions() != dimensions
             || plane.samples().len() != sample_count
@@ -164,9 +179,9 @@ pub(super) fn decode(source: &Source, encoded: &[u8]) -> Result<Vec<u8>> {
             .iter()
             .zip(output.chunks_exact_mut(pixel_bytes))
         {
-            let sample = (value.round() as u16).min(max_value);
+            let sample = i64::from(value.round() as i32).clamp(0, max_value);
             pixel[offset..offset + sample_bytes]
-                .copy_from_slice(&sample.to_le_bytes()[..sample_bytes]);
+                .copy_from_slice(&(sample as u32).to_le_bytes()[..sample_bytes]);
         }
     }
     Ok(output)

@@ -37,8 +37,9 @@ Encode PNG files as classic JPEG 2000 and export wavelet pyramids before and
 after quantization, plus a difference map. Directories are searched for PNGs.
 Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
 quantization scale for 53d or 97 (default: 1).
---wavelet-only requires 53d or 97, disables the color transform, and uses
---scale as an exact whole-number step in all bands, with bin-edge reconstruction.
+--wavelet-only requires 53d or 97, applies the reversible color transform
+(RCT) to the first three channels before encoding, and uses --scale as an
+exact whole-number step in all bands, with bin-edge reconstruction.
 --timing-runs takes the median of N CPU encode and decode timings (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
 ";
@@ -238,27 +239,39 @@ impl Source {
         (self.color.bytes_per_pixel() / self.color.channel_count()) * 8
     }
 
-    fn encode(
+    /// Encode, applying the harness RCT to the input samples when `rct` is
+    /// set. The forward transform runs on every call so timed runs include
+    /// it. Chroma leaves the sample range, so the biased components take one
+    /// extra bit of depth.
+    fn encode_input(
         &self,
+        scratch: &mut Vec<u8>,
+        rct: bool,
         options: &EncodeOptions,
         accelerator: &mut impl J2kEncodeStageAccelerator,
     ) -> j2k_native::EncodeResult<Vec<u8>> {
+        if rct {
+            self.apply_rct(scratch);
+        }
         j2k_native::encode_with_accelerator(
-            &self.pixels,
+            if rct {
+                scratch.as_slice()
+            } else {
+                &self.pixels
+            },
             self.width,
             self.height,
             u16::from(self.color.channel_count()),
-            self.bit_depth(),
+            self.bit_depth() + u8::from(rct),
             false,
             options,
             accelerator,
         )
     }
 
-    fn decode(&self, encoded: &[u8], wavelet_only: bool) -> Result<Vec<u8>> {
-        if wavelet_only {
-            return controlled::decode(self, encoded);
-        }
+    /// Decode with the native decoder. Only the untransformed modes use
+    /// this; the wavelet-only setup decodes through `controlled` instead.
+    fn decode(&self, encoded: &[u8]) -> Result<Vec<u8>> {
         let decoded = Image::new(encoded, &DecodeSettings::strict())?.decode_native()?;
         if decoded.width != self.width
             || decoded.height != self.height
@@ -308,6 +321,106 @@ impl Source {
             _ => &["R", "G", "B", "Alpha"],
         }
     }
+
+    /// Forward reversible color transform of the first three channels,
+    /// the integer JPEG 2000 RCT:
+    ///
+    /// ```text
+    /// Y  = floor((R + 2G + B) / 4)
+    /// Cb = B - G
+    /// Cr = R - G
+    /// ```
+    ///
+    /// The codec's own RCT runs only with the reversible 5/3 wavelet, so the
+    /// wavelet-only setup applies it here instead and encodes plain unsigned
+    /// components. Chroma needs one extra bit, and the encoder's unsigned
+    /// level shift defines the biases the decoder output must shed: luma is
+    /// stored biased by `2^(depth - 1)` and chroma by `2^depth`, all at
+    /// `depth + 1` bits. The transform runs on little-endian samples in
+    /// place, into `scratch`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "biased RCT samples fit one extra bit of depth, within u32"
+    )]
+    fn apply_rct(&self, scratch: &mut Vec<u8>) {
+        let depth = self.bit_depth();
+        let sample_bytes = usize::from(depth.div_ceil(8));
+        let out_sample_bytes = usize::from((depth + 1).div_ceil(8));
+        let components = usize::from(self.color.channel_count());
+        let chroma_bias = 1_u32 << depth;
+        let luma_bias = chroma_bias / 2;
+        scratch.clear();
+        for pixel in self.pixels.chunks_exact(components * sample_bytes) {
+            let sample = |channel: usize| {
+                read_le_sample(&pixel[channel * sample_bytes..(channel + 1) * sample_bytes])
+            };
+            let (r, g, b) = (sample(0), sample(1), sample(2));
+            write_le_sample(scratch, (r + 2 * g + b) / 4 + luma_bias, out_sample_bytes);
+            write_le_sample(
+                scratch,
+                (i64::from(b) - i64::from(g) + i64::from(chroma_bias)) as u32,
+                out_sample_bytes,
+            );
+            write_le_sample(
+                scratch,
+                (i64::from(r) - i64::from(g) + i64::from(chroma_bias)) as u32,
+                out_sample_bytes,
+            );
+            for channel in 3..components {
+                write_le_sample(scratch, sample(channel), out_sample_bytes);
+            }
+        }
+    }
+
+    /// Undo the RCT input biasing and map quantized luma and chroma back to
+    /// RGB with the integer inverse RCT:
+    ///
+    /// ```text
+    /// G = Y - floor((Cb + Cr) / 4)
+    /// R = Cr + G
+    /// B = Cb + G
+    /// ```
+    ///
+    /// `biased` holds the interleaved decoded components at `depth + 1`
+    /// bits. Quantization error leaves chroma outside its source range, so
+    /// the recovered samples clip to the source depth like a decoder.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped samples fit the source depth, within u32"
+    )]
+    fn inverse_rct(&self, biased: &[u8]) -> Vec<u8> {
+        let depth = self.bit_depth();
+        let sample_bytes = usize::from(depth.div_ceil(8));
+        let in_sample_bytes = usize::from((depth + 1).div_ceil(8));
+        let components = usize::from(self.color.channel_count());
+        let chroma_bias = 1_i64 << depth;
+        let luma_bias = chroma_bias / 2;
+        let max_value = (1_i64 << depth) - 1;
+        let mut output = Vec::new();
+        for pixel in biased.chunks_exact(components * in_sample_bytes) {
+            let sample = |channel: usize| {
+                i64::from(read_le_sample(
+                    &pixel[channel * in_sample_bytes..(channel + 1) * in_sample_bytes],
+                ))
+            };
+            let y = sample(0) - luma_bias;
+            let cb = sample(1) - chroma_bias;
+            let cr = sample(2) - chroma_bias;
+            // A right shift floors negative sums like the decoder's inverse
+            // RCT; truncating division would not.
+            let green = y - ((cb + cr) >> 2);
+            for value in [cr + green, green, cb + green] {
+                write_le_sample(&mut output, value.clamp(0, max_value) as u32, sample_bytes);
+            }
+            for channel in 3..components {
+                let value = sample(channel).clamp(0, max_value);
+                write_le_sample(&mut output, value as u32, sample_bytes);
+            }
+        }
+        output
+    }
 }
 
 fn swap_sample_endianness(color: image::ColorType, pixels: &mut [u8]) {
@@ -316,6 +429,28 @@ fn swap_sample_endianness(color: image::ColorType, pixels: &mut [u8]) {
         for sample in pixels.as_chunks_mut::<2>().0 {
             sample.swap(0, 1);
         }
+    }
+}
+
+/// One little-endian sample of at most four bytes.
+fn read_le_sample(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .rev()
+        .fold(0_u32, |value, &byte| (value << 8) | u32::from(byte))
+}
+
+fn write_le_sample(out: &mut Vec<u8>, value: u32, bytes: usize) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "each shift keeps the low eight bits"
+    )]
+    fn byte(value: u32, shift: usize) -> u8 {
+        (value >> (8 * shift)) as u8
+    }
+    debug_assert_eq!(value >> (8 * bytes), 0, "sample exceeds its storage");
+    for index in 0..bytes {
+        out.push(byte(value, index));
     }
 }
 
@@ -337,7 +472,12 @@ fn time_runs<T>(runs: NonZeroUsize, mut run: impl FnMut() -> Result<T>) -> Resul
     Ok((output, low.midpoint(high) * 1_000.0))
 }
 
-fn encode_options(source: &Source, args: &Args, mode: Mode) -> Result<EncodeOptions> {
+fn encode_options(
+    source: &Source,
+    encode_depth: u8,
+    args: &Args,
+    mode: Mode,
+) -> Result<EncodeOptions> {
     let quantized = !matches!(mode, Mode::Reversible);
     let defaults = EncodeOptions::default();
     let scale = args
@@ -361,8 +501,12 @@ fn encode_options(source: &Source, args: &Args, mode: Mode) -> Result<EncodeOpti
         options.guard_bits = controlled::GUARD_BITS;
         options.write_plt = true;
         if !options.reversible {
-            options.irreversible_quantization_profile =
-                Some(controlled::profile(source, args.levels, scale)?);
+            options.irreversible_quantization_profile = Some(controlled::profile(
+                source,
+                encode_depth,
+                args.levels,
+                scale,
+            )?);
             options.irreversible_quantization_scale = controlled::profile_scale();
         }
     }
@@ -372,21 +516,49 @@ fn encode_options(source: &Source, args: &Args, mode: Mode) -> Result<EncodeOpti
 fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let components = source.color.channel_count();
     let quantized = !matches!(mode, Mode::Reversible);
-    let options = encode_options(source, args, mode)?;
+    // The codec pairs the RCT with the reversible wavelet only, so the
+    // wavelet-only setup applies it to the input pixels instead. Images with
+    // fewer than three channels keep coding their channels directly.
+    let rct = args.wavelet_only && components >= 3;
+    let encode_depth = source.bit_depth() + u8::from(rct);
+    let decode_layout = controlled::Layout {
+        width: source.width,
+        height: source.height,
+        components: usize::from(components),
+        depth: encode_depth,
+    };
+    let options = encode_options(source, encode_depth, args, mode)?;
     let scale = args
         .scale
         .unwrap_or(EncodeOptions::default().irreversible_quantization_scale);
     let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
-    let mut encoded = source.encode(&options, &mut pyramid)?;
+    let mut encoded = {
+        let mut scratch = Vec::new();
+        source.encode_input(&mut scratch, rct, &options, &mut pyramid)?
+    };
     if args.wavelet_only {
         pyramid.require_uniform_step(scale)?;
         controlled::remove_redundant_qcc(&mut encoded)?;
     }
+    let mut scratch = Vec::new();
     let (_, encode_ms) = time_runs(args.timing_runs, || {
-        Ok(source.encode(&options, &mut CpuOnlyJ2kEncodeStageAccelerator)?)
+        Ok(source.encode_input(
+            &mut scratch,
+            rct,
+            &options,
+            &mut CpuOnlyJ2kEncodeStageAccelerator,
+        )?)
     })?;
     let (mut decoded, decode_ms) = time_runs(args.timing_runs, || {
-        source.decode(&encoded, args.wavelet_only)
+        if args.wavelet_only {
+            let biased = controlled::decode(&decode_layout, &encoded)?;
+            if rct {
+                return Ok(source.inverse_rct(&biased));
+            }
+            Ok(biased)
+        } else {
+            source.decode(&encoded)
+        }
     })?;
     let exact = decoded == source.pixels;
     let expect_exact = !quantized
@@ -397,55 +569,138 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let psnr_db = (!exact).then(|| source.psnr_db(&decoded));
 
     let midpoint = !options.reversible && !args.wavelet_only;
-    pyramid.write(
-        &dir.join("debug"),
-        mode,
-        source.bit_depth(),
-        source.channel_names(options.use_mct),
-        midpoint,
-    )?;
+    let channels = if rct {
+        rct_channel_names(usize::from(components))
+    } else {
+        source.channel_names(options.use_mct)
+    };
+    pyramid.write(&dir.join("debug"), mode, encode_depth, channels, midpoint)?;
     fs::write(dir.join("encoded.j2c"), &encoded)?;
-    swap_sample_endianness(source.color, &mut decoded);
-    let mut png_file = BufWriter::new(File::create(dir.join("decoded.png"))?);
-    png::PngEncoder::new(&mut png_file).write_image(
-        &decoded,
-        source.width,
-        source.height,
-        source.color.into(),
-    )?;
-    png_file.flush()?;
+    write_decoded_png(source, dir, &mut decoded)?;
 
     let image_area = f64::from(source.width) * f64::from(source.height);
     let bytes = u32::try_from(encoded.len())?;
     let bpp = 8.0 * f64::from(bytes) / image_area;
-    write_json(
-        &dir.join("summary.json"),
-        &json!({
-            "width": source.width,
-            "height": source.height,
-            "bit_depth": source.bit_depth(),
-            "components": components,
-            "transform": mode.transform(),
-            "quantization": if quantized { "deadzone" } else { "none" },
-            "quantization_scale": quantized.then_some(scale),
-            "wavelet_only": args.wavelet_only,
-            "reconstruction": if midpoint { "bin_midpoint" } else { "bin_edge" },
-            "color_transform": if !options.use_mct { "none" } else if options.reversible { "RCT" } else { "ICT" },
-            "levels": pyramid.levels,
-            "encoded_bytes": bytes,
-            "bits_per_pixel": bpp,
-            "encode_ms": encode_ms,
-            "decode_ms": decode_ms,
-            "timing_runs": args.timing_runs.get(),
-            "round_trip_exact": exact,
-            "psnr_db": psnr_db
-        }),
+    let color_transform = if rct {
+        "RCT"
+    } else if !options.use_mct {
+        "none"
+    } else if options.reversible {
+        "RCT"
+    } else {
+        "ICT"
+    };
+    write_summary(
+        source,
+        dir,
+        &Summary {
+            encoded_bit_depth: encode_depth,
+            components,
+            mode,
+            scale: quantized.then_some(scale),
+            wavelet_only: args.wavelet_only,
+            color_transform,
+            levels: pyramid.levels,
+            bytes,
+            bpp,
+            encode_ms,
+            decode_ms,
+            timing_runs: args.timing_runs.get(),
+            psnr_db,
+        },
     )?;
     println!(
         "{}: {} levels, {bytes} bytes, {bpp:.3} bits/pixel, encode {encode_ms:.2} ms, decode {decode_ms:.2} ms",
         dir.display(),
         pyramid.levels
     );
+    Ok(())
+}
+
+/// The run measurements `summary.json` records. `psnr_db` is `None` when the
+/// round trip reproduced the input samples exactly.
+struct Summary {
+    encoded_bit_depth: u8,
+    components: u8,
+    mode: Mode,
+    scale: Option<f32>,
+    wavelet_only: bool,
+    color_transform: &'static str,
+    levels: usize,
+    bytes: u32,
+    bpp: f64,
+    encode_ms: f64,
+    decode_ms: f64,
+    timing_runs: usize,
+    psnr_db: Option<f64>,
+}
+
+fn write_summary(source: &Source, dir: &Path, summary: &Summary) -> Result<()> {
+    let Summary {
+        encoded_bit_depth,
+        components,
+        mode,
+        scale,
+        wavelet_only,
+        color_transform,
+        levels,
+        bytes,
+        bpp,
+        encode_ms,
+        decode_ms,
+        timing_runs,
+        psnr_db,
+    } = summary;
+    let quantized = !matches!(mode, Mode::Reversible);
+    let reversible = !matches!(mode, Mode::Irreversible);
+    let midpoint = !reversible && !wavelet_only;
+    write_json(
+        &dir.join("summary.json"),
+        &json!({
+            "width": source.width,
+            "height": source.height,
+            "bit_depth": source.bit_depth(),
+            "encoded_bit_depth": encoded_bit_depth,
+            "components": components,
+            "transform": mode.transform(),
+            "quantization": if quantized { "deadzone" } else { "none" },
+            "quantization_scale": scale,
+            "wavelet_only": wavelet_only,
+            "reconstruction": if midpoint { "bin_midpoint" } else { "bin_edge" },
+            "color_transform": color_transform,
+            "levels": levels,
+            "encoded_bytes": bytes,
+            "bits_per_pixel": bpp,
+            "encode_ms": encode_ms,
+            "decode_ms": decode_ms,
+            "timing_runs": timing_runs,
+            "round_trip_exact": psnr_db.is_none(),
+            "psnr_db": psnr_db
+        }),
+    )?;
+    Ok(())
+}
+
+/// Channel names for the harness-applied RCT.
+fn rct_channel_names(components: usize) -> &'static [&'static str] {
+    if components >= 4 {
+        &["Y", "Cb", "Cr", "Alpha"]
+    } else {
+        &["Y", "Cb", "Cr"]
+    }
+}
+
+/// Write the reconstruction as a PNG in the source's sample layout.
+fn write_decoded_png(source: &Source, dir: &Path, decoded: &mut [u8]) -> Result<()> {
+    swap_sample_endianness(source.color, decoded);
+    let mut png_file = BufWriter::new(File::create(dir.join("decoded.png"))?);
+    png::PngEncoder::new(&mut png_file).write_image(
+        decoded,
+        source.width,
+        source.height,
+        source.color.into(),
+    )?;
+    png_file.flush()?;
     Ok(())
 }
 
@@ -513,16 +768,70 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    #[test]
-    fn wavelet_only_matches_steps_and_overrides_97_reconstruction() {
-        let source = Source {
+    fn rct_source() -> Source {
+        Source {
             width: 13,
             height: 9,
             color: image::ColorType::Rgb8,
             pixels: (0..13 * 9 * 3)
                 .map(|i| u8::try_from((i * 13 + i * i) % 256).unwrap())
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn rct_input_and_inverse_recover_the_original_samples() {
+        let source = rct_source();
+        let mut biased = Vec::new();
+        source.apply_rct(&mut biased);
+        assert_eq!(source.inverse_rct(&biased), source.pixels);
+    }
+
+    #[test]
+    fn wavelet_only_rct_round_trips_exactly_at_a_unit_step() {
+        // A unit deadzone step carries every integer coefficient exactly, so
+        // the whole RCT, 5/3, and reconstruction pipeline must reproduce the
+        // input RGB samples.
+        let source = rct_source();
+        let args = Args {
+            out: PathBuf::new(),
+            modes: &[],
+            levels: 5,
+            scale: Some(1.0),
+            use_mct: true,
+            wavelet_only: true,
+            timing_runs: NonZeroUsize::MIN,
+            inputs: Vec::new(),
         };
+        let options = encode_options(
+            &source,
+            source.bit_depth() + 1,
+            &args,
+            Mode::ReversibleDeadzone,
+        )
+        .unwrap();
+        let mut scratch = Vec::new();
+        let encoded = source
+            .encode_input(
+                &mut scratch,
+                true,
+                &options,
+                &mut CpuOnlyJ2kEncodeStageAccelerator,
+            )
+            .unwrap();
+        let layout = controlled::Layout {
+            width: source.width,
+            height: source.height,
+            components: 3,
+            depth: source.bit_depth() + 1,
+        };
+        let biased = controlled::decode(&layout, &encoded).unwrap();
+        assert_eq!(source.inverse_rct(&biased), source.pixels);
+    }
+
+    #[test]
+    fn wavelet_only_matches_steps_and_overrides_97_reconstruction() {
+        let source = rct_source();
         let step = 11.0;
         let args = Args {
             out: PathBuf::new(),
@@ -534,28 +843,47 @@ mod tests {
             timing_runs: NonZeroUsize::MIN,
             inputs: Vec::new(),
         };
+        let encode_depth = source.bit_depth() + 1;
+        let layout = controlled::Layout {
+            width: source.width,
+            height: source.height,
+            components: 3,
+            depth: encode_depth,
+        };
         let mut headers = Vec::new();
         for mode in [Mode::ReversibleDeadzone, Mode::Irreversible] {
-            let options = encode_options(&source, &args, mode).unwrap();
+            let options = encode_options(&source, encode_depth, &args, mode).unwrap();
             assert!(!options.use_mct);
+            let mut scratch = Vec::new();
             let mut pyramid = Pyramid::new(source.width, source.height, args.levels, 3);
-            let mut encoded = source.encode(&options, &mut pyramid).unwrap();
+            let mut encoded = source
+                .encode_input(&mut scratch, true, &options, &mut pyramid)
+                .unwrap();
             assert_eq!(
                 source
-                    .encode(&options, &mut CpuOnlyJ2kEncodeStageAccelerator)
+                    .encode_input(
+                        &mut scratch,
+                        true,
+                        &options,
+                        &mut CpuOnlyJ2kEncodeStageAccelerator
+                    )
                     .unwrap(),
                 encoded
             );
             pyramid.require_uniform_step(step).unwrap();
-            let controlled = source.decode(&encoded, true).unwrap();
-            let native = source.decode(&encoded, false).unwrap();
+            let controlled = controlled::decode(&layout, &encoded).unwrap();
+            let native = Image::new(&encoded, &DecodeSettings::strict())
+                .unwrap()
+                .decode_native()
+                .unwrap()
+                .data;
             if options.reversible {
                 assert_eq!(controlled, native);
             } else {
                 assert_ne!(controlled, native);
             }
             controlled::remove_redundant_qcc(&mut encoded).unwrap();
-            assert_eq!(source.decode(&encoded, true).unwrap(), controlled);
+            assert_eq!(controlled::decode(&layout, &encoded).unwrap(), controlled);
 
             let tile_start = encoded
                 .windows(2)
@@ -566,9 +894,9 @@ mod tests {
                 .windows(2)
                 .position(|bytes| bytes == [0xff, 0x52])
                 .unwrap();
-            let transform = &mut header[cod + 13];
-            assert_eq!(*transform, u8::from(options.reversible));
-            *transform = 0;
+            assert_eq!(header[cod + 8], 0);
+            assert_eq!(header[cod + 13], u8::from(options.reversible));
+            header[cod + 13] = 0;
             headers.push(header);
         }
         assert_eq!(headers[0], headers[1]);
