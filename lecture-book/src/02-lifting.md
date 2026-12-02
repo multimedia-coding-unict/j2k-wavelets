@@ -165,3 +165,5 @@ top-left (LL) band.
 [Column strips]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/lifting.rs#L102-L114
 
 </details>
+
+Next: [see how the row and column transforms build an image pyramid](05-image-pyramid.md).
