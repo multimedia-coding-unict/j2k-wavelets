@@ -130,12 +130,24 @@ impl Pyramid {
         }
     }
 
+    pub(super) fn require_uniform_step(&self, target: f32) -> Result<()> {
+        if self
+            .coefficients
+            .iter()
+            .any(|band| band.step.to_bits() != target.to_bits())
+        {
+            return Err("the requested wavelet-only step is not exact in every subband".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn write(
         &self,
         dir: &Path,
         mode: Mode,
         bit_depth: u8,
         channels: &[&str],
+        midpoint: bool,
     ) -> Result<()> {
         if self.coefficients.len() != self.bands.len() * usize::from(self.components)
             || channels.len() != usize::from(self.components)
@@ -170,7 +182,7 @@ impl Pyramid {
             .enumerate()
         {
             let x = PANEL_PADDING + u32::try_from(index)? * (self.width + PANEL_PADDING);
-            let maps = self.pack_component(bands, matches!(mode, Mode::Irreversible))?;
+            let maps = self.pack_component(bands, midpoint)?;
             for (montage, panel) in [
                 (&mut unquantized_montage, &maps.unquantized),
                 (&mut quantized_montage, &maps.quantized),

@@ -20,6 +20,8 @@ use j2k_native::{
 };
 use serde_json::json;
 
+#[path = "wavelet_harness/controlled.rs"]
+mod controlled;
 #[path = "wavelet_harness/pyramid.rs"]
 mod pyramid;
 use pyramid::{write_json, Pyramid};
@@ -28,13 +30,15 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "\
 Usage: harness/run_harness.sh [--out DIR] [--mode 53|53d|97|sweep | --sweep]
-                              [--scale S] [--levels N] [--no-mct]
+                              [--scale S] [--levels N] [--no-mct | --wavelet-only]
                               [--timing-runs N] INPUT...
 
 Encode PNG files as classic JPEG 2000 and export wavelet pyramids before and
 after quantization, plus a difference map. Directories are searched for PNGs.
 Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
 quantization scale for 53d or 97 (default: 1).
+--wavelet-only requires 53d or 97, disables the color transform, and uses
+--scale as an exact whole-number step in all bands, with bin-edge reconstruction.
 --timing-runs takes the median of N CPU encode and decode timings (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
 ";
@@ -69,6 +73,7 @@ struct Args {
     levels: u8,
     scale: Option<f32>,
     use_mct: bool,
+    wavelet_only: bool,
     timing_runs: NonZeroUsize,
     inputs: Vec<PathBuf>,
 }
@@ -82,6 +87,7 @@ impl Args {
             levels: defaults.num_decomposition_levels,
             scale: None,
             use_mct: defaults.use_mct,
+            wavelet_only: false,
             timing_runs: NonZeroUsize::MIN,
             inputs: Vec::new(),
         };
@@ -120,6 +126,7 @@ impl Args {
                 }
                 Some("--sweep") => args.modes = &[Mode::Reversible, Mode::Irreversible],
                 Some("--no-mct") => args.use_mct = false,
+                Some("--wavelet-only") => args.wavelet_only = true,
                 Some("--timing-runs") => {
                     args.timing_runs = value()?
                         .to_str()
@@ -141,6 +148,11 @@ impl Args {
         }
         if args.scale.is_some() && matches!(args.modes, [Mode::Reversible]) {
             return Err("--scale requires 53d, 97, or sweep mode".into());
+        }
+        if args.wavelet_only
+            && !matches!(args.modes, [Mode::ReversibleDeadzone | Mode::Irreversible])
+        {
+            return Err("--wavelet-only requires --mode 53d or --mode 97".into());
         }
         Ok(Some(args))
     }
@@ -243,6 +255,22 @@ impl Source {
         )
     }
 
+    fn decode(&self, encoded: &[u8], wavelet_only: bool) -> Result<Vec<u8>> {
+        if wavelet_only {
+            return controlled::decode(self, encoded);
+        }
+        let decoded = Image::new(encoded, &DecodeSettings::strict())?.decode_native()?;
+        if decoded.width != self.width
+            || decoded.height != self.height
+            || decoded.bit_depth != self.bit_depth()
+            || decoded.num_components != u16::from(self.color.channel_count())
+            || decoded.data.len() != self.pixels.len()
+        {
+            return Err("decoded image layout differs from the input".into());
+        }
+        Ok(decoded.data)
+    }
+
     fn psnr_db(&self, decoded: &[u8]) -> f64 {
         let depth = self.bit_depth();
         let squared_error = if depth == 8 {
@@ -309,62 +337,78 @@ fn time_runs<T>(runs: NonZeroUsize, mut run: impl FnMut() -> Result<T>) -> Resul
     Ok((output, low.midpoint(high) * 1_000.0))
 }
 
-fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
-    let components = source.color.channel_count();
-    let reversible = !matches!(mode, Mode::Irreversible);
-    let deadzone = matches!(mode, Mode::ReversibleDeadzone);
+fn encode_options(source: &Source, args: &Args, mode: Mode) -> Result<EncodeOptions> {
     let quantized = !matches!(mode, Mode::Reversible);
-    let use_mct = args.use_mct && components >= 3;
     let defaults = EncodeOptions::default();
-    let options = EncodeOptions {
-        reversible,
-        reversible_deadzone_quantization: deadzone,
-        irreversible_quantization_scale: args
-            .scale
-            .filter(|_| quantized)
-            .unwrap_or(defaults.irreversible_quantization_scale),
+    let scale = args
+        .scale
+        .filter(|_| quantized)
+        .unwrap_or(defaults.irreversible_quantization_scale);
+    let mut options = EncodeOptions {
+        reversible: !matches!(mode, Mode::Irreversible),
+        reversible_deadzone_quantization: matches!(mode, Mode::ReversibleDeadzone),
+        irreversible_quantization_scale: scale,
         num_decomposition_levels: args.levels,
-        use_mct,
+        use_mct: !args.wavelet_only && args.use_mct && source.color.channel_count() >= 3,
         use_ht_block_coding: false,
         tile_size: None,
         ..defaults
     };
+    if args.wavelet_only {
+        if scale.fract() != 0.0 || scale > 2.0_f32.powi(i32::from(source.bit_depth())) {
+            return Err("--wavelet-only needs a whole-number --scale from 1 to 2^bit_depth".into());
+        }
+        options.guard_bits = controlled::GUARD_BITS;
+        options.write_plt = true;
+        if !options.reversible {
+            options.irreversible_quantization_profile =
+                Some(controlled::profile(source, args.levels, scale)?);
+            options.irreversible_quantization_scale = controlled::profile_scale();
+        }
+    }
+    Ok(options)
+}
+
+fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
+    let components = source.color.channel_count();
+    let quantized = !matches!(mode, Mode::Reversible);
+    let options = encode_options(source, args, mode)?;
+    let scale = args
+        .scale
+        .unwrap_or(EncodeOptions::default().irreversible_quantization_scale);
+    let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
+    let mut encoded = source.encode(&options, &mut pyramid)?;
+    if args.wavelet_only {
+        pyramid.require_uniform_step(scale)?;
+        controlled::remove_redundant_qcc(&mut encoded)?;
+    }
     let (_, encode_ms) = time_runs(args.timing_runs, || {
         Ok(source.encode(&options, &mut CpuOnlyJ2kEncodeStageAccelerator)?)
     })?;
-    let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
-    let encoded = source.encode(&options, &mut pyramid)?;
-    let settings = DecodeSettings::strict();
     let (mut decoded, decode_ms) = time_runs(args.timing_runs, || {
-        Ok(Image::new(&encoded, &settings)?.decode_native()?)
+        source.decode(&encoded, args.wavelet_only)
     })?;
-    if decoded.width != source.width
-        || decoded.height != source.height
-        || decoded.bit_depth != source.bit_depth()
-        || decoded.num_components != u16::from(components)
-        || decoded.data.len() != source.pixels.len()
-    {
-        return Err("decoded image layout differs from the input".into());
-    }
-    let exact = decoded.data == source.pixels;
-    let scale = options.irreversible_quantization_scale;
-    let expect_exact = !quantized || (deadzone && scale.to_bits() == 1.0_f32.to_bits());
+    let exact = decoded == source.pixels;
+    let expect_exact = !quantized
+        || (options.reversible_deadzone_quantization && scale.to_bits() == 1.0_f32.to_bits());
     if expect_exact && !exact {
         return Err("reversible round-trip did not reproduce the input samples".into());
     }
-    let psnr_db = (!exact).then(|| source.psnr_db(&decoded.data));
+    let psnr_db = (!exact).then(|| source.psnr_db(&decoded));
 
+    let midpoint = !options.reversible && !args.wavelet_only;
     pyramid.write(
         &dir.join("debug"),
         mode,
         source.bit_depth(),
-        source.channel_names(use_mct),
+        source.channel_names(options.use_mct),
+        midpoint,
     )?;
     fs::write(dir.join("encoded.j2c"), &encoded)?;
-    swap_sample_endianness(source.color, &mut decoded.data);
+    swap_sample_endianness(source.color, &mut decoded);
     let mut png_file = BufWriter::new(File::create(dir.join("decoded.png"))?);
     png::PngEncoder::new(&mut png_file).write_image(
-        &decoded.data,
+        &decoded,
         source.width,
         source.height,
         source.color.into(),
@@ -384,7 +428,9 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
             "transform": mode.transform(),
             "quantization": if quantized { "deadzone" } else { "none" },
             "quantization_scale": quantized.then_some(scale),
-            "color_transform": if !use_mct { "none" } else if reversible { "RCT" } else { "ICT" },
+            "wavelet_only": args.wavelet_only,
+            "reconstruction": if midpoint { "bin_midpoint" } else { "bin_edge" },
+            "color_transform": if !options.use_mct { "none" } else if options.reversible { "RCT" } else { "ICT" },
             "levels": pyramid.levels,
             "encoded_bytes": bytes,
             "bits_per_pixel": bpp,
@@ -460,5 +506,71 @@ fn main() -> ExitCode {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wavelet_only_matches_steps_and_overrides_97_reconstruction() {
+        let source = Source {
+            width: 13,
+            height: 9,
+            color: image::ColorType::Rgb8,
+            pixels: (0..13 * 9 * 3)
+                .map(|i| u8::try_from((i * 13 + i * i) % 256).unwrap())
+                .collect(),
+        };
+        let step = 11.0;
+        let args = Args {
+            out: PathBuf::new(),
+            modes: &[],
+            levels: 5,
+            scale: Some(step),
+            use_mct: true,
+            wavelet_only: true,
+            timing_runs: NonZeroUsize::MIN,
+            inputs: Vec::new(),
+        };
+        let mut headers = Vec::new();
+        for mode in [Mode::ReversibleDeadzone, Mode::Irreversible] {
+            let options = encode_options(&source, &args, mode).unwrap();
+            assert!(!options.use_mct);
+            let mut pyramid = Pyramid::new(source.width, source.height, args.levels, 3);
+            let mut encoded = source.encode(&options, &mut pyramid).unwrap();
+            assert_eq!(
+                source
+                    .encode(&options, &mut CpuOnlyJ2kEncodeStageAccelerator)
+                    .unwrap(),
+                encoded
+            );
+            pyramid.require_uniform_step(step).unwrap();
+            let controlled = source.decode(&encoded, true).unwrap();
+            let native = source.decode(&encoded, false).unwrap();
+            if options.reversible {
+                assert_eq!(controlled, native);
+            } else {
+                assert_ne!(controlled, native);
+            }
+            controlled::remove_redundant_qcc(&mut encoded).unwrap();
+            assert_eq!(source.decode(&encoded, true).unwrap(), controlled);
+
+            let tile_start = encoded
+                .windows(2)
+                .position(|bytes| bytes == [0xff, 0x90])
+                .unwrap();
+            let mut header = encoded[..tile_start].to_vec();
+            let cod = header
+                .windows(2)
+                .position(|bytes| bytes == [0xff, 0x52])
+                .unwrap();
+            let transform = &mut header[cod + 13];
+            assert_eq!(*transform, u8::from(options.reversible));
+            *transform = 0;
+            headers.push(header);
+        }
+        assert_eq!(headers[0], headers[1]);
     }
 }

@@ -67,11 +67,11 @@ top left. Each split places HL to the right of LL, LH below it, and HH to the
 lower right. Higher resolution indices show finer details. In each grayscale
 map, zero is mid-gray, negative coefficients shade toward black, and positive
 coefficients shade toward white. The quantized maps show reconstructed
-coefficients in the original units: nonzero 9/7 values use the bin midpoint,
-and 5/3 values use the bin index times the step. LL scales magnitude linearly;
-detail bands scale it logarithmically. Both maps use the maximum absolute
-unquantized coefficient in each band, so the scale stays fixed across runs
-that only vary `--scale`.
+coefficients in the original units: by default, nonzero 9/7 values use the bin
+midpoint, and 5/3 values use the bin index times the step. LL scales magnitude
+linearly; detail bands scale it logarithmically. Both maps use the maximum
+absolute unquantized coefficient in each band, so the scale stays fixed
+across runs that only vary `--scale`.
 
 Each `components.png` places all component maps side by side in channel order
 with 8-pixel black borders and gutters. `diff.png` uses the same layout and
@@ -87,14 +87,20 @@ unquantized coefficients or `dtype="<i4"` for quantized coefficients.
 
 ## Comparing rate and distortion
 
-Sweep scales 1, 2, 4, 8, 16, and 32 with 9/7 and quantized 5/3 on the same
-image. Use `--no-mct` on both runs to keep the color channels the same:
+Use `--wavelet-only` with `--mode 53d` and `--mode 97` to hold quantization
+and color processing fixed. Both modes code the original channels without a
+color transform. `--scale` is the same absolute deadzone step in every band,
+in each wavelet's native coefficient units. It must be an exactly representable
+whole number between 1 and `2^bit_depth`. Both modes reconstruct each
+coefficient as the signed bin index times the step. This applies to the
+harness's `decoded.png`, PSNR, and quantized maps; a regular decoder uses
+the bin midpoint for the 9/7 codestream. Both modes write PLT packet lengths.
 
 ```bash
 image=.local/test_images/kodak/1.png  # or another PNG
 for mode in 53d 97; do
-    for scale in 1 2 4 8 16 32; do
-        harness/run_harness.sh --mode "$mode" --no-mct --scale "$scale" \
+    for scale in 4 8 16 32 64; do
+        harness/run_harness.sh --mode "$mode" --wavelet-only --scale "$scale" \
             --out "results/comparison/$mode/scale-$scale" -- "$image"
     done
 done
@@ -108,5 +114,6 @@ output directory for a different sweep, and use the same input paths for
 both modes so their per-image results line up. Add `--plot results/comparison.svg`
 with Matplotlib installed to plot PSNR versus bit rate, one panel per image.
 Exact matches are `inf` in the CSV and are left off the plot. Compare PSNR
-at similar measured bit rates: the scale is an absolute step for `53d` and
-a multiplier for `97`, so equal scales do not give equal rates.
+at similar measured bit rates as well as at identical steps: the wavelets
+can give different rates at the same step. In the regular modes, `--no-mct`
+alone leaves the usual mode-specific steps and reconstruction rules in place.

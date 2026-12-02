@@ -73,6 +73,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   summaries and comparison CSV. Use `--timing-runs` to report medians across
   multiple runs.
 
+- The wavelet harness's `--wavelet-only` option compares 5/3 and 9/7
+  with the same deadzone step and reconstruction rule and no color transform.
+
 - **Breaking:** `j2k_native::EncodeOptions` has a new public field,
   `reversible_deadzone_quantization`, which enables deadzone quantization
   with the 5/3 wavelet. Struct literals must set the field or start from
