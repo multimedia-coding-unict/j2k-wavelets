@@ -1,25 +1,43 @@
 # Lifting: implementing the 5/3 transform
 
 The [5/3 analysis filters](01-introduction.md#convolve-then-downsample)
-compute both weighted sums from the original samples. **Lifting** factors
-the filter bank into two local steps: predict and update. The update
-reuses the details from prediction, saving arithmetic. Each step can
-overwrite its target branch because it only reads neighbors from the other.
+compute a five-tap sum for each coarse coefficient and a three-tap sum for
+each detail. Both sums are computed separately from the original samples.
 
-## 1. Predict and update
+**Lifting** shares work between the two outputs. First, **predict** each odd
+sample from its even neighbors and keep the prediction error as the detail.
+Then **update** each even sample using the two details next to it. Since
+those details are already computed, the five-tap sum reduces to adding a
+correction based on two known values. Without rounding, the coefficients
+are the same as with direct filtering.
+
+The two steps can run in place. Prediction replaces the odd samples with
+details while leaving the even samples intact. Update then replaces the even
+samples with coarse coefficients while leaving the details intact. With
+direct filtering, overwriting an input too early would change later sums.
+
+To undo either step, recompute the correction from the branch that step left
+alone and reverse the operation. This works even when the correction is
+rounded, so JPEG 2000 can keep integer coefficients and still recover the
+original samples exactly.
+
+## Predict and update
 
 Split the signal into even samples \\(e[k]=x[2k]\\) and odd samples
 \\(o[k]=x[2k+1]\\). The linear transform modifies one branch at a time:
 
 \\[
-d[k]=o[k]-\frac{e[k]+e[k+1]}{2},
+p[k]=\frac{e[k]+e[k+1]}{2},
+\qquad
+d[k]=o[k]-p[k],
 \qquad
 a[k]=e[k]+\frac{d[k-1]+d[k]}{4}.
 \\]
 
-**Predict** an odd sample by interpolating between its even neighbors; the
-error is the detail. **Update** the even samples with a quarter of each
-adjacent detail, so a change at an odd position also affects the coarse grid.
+The **prediction** \\(p[k]\\) estimates the odd sample from its even
+neighbors. The **detail coefficient** \\(d[k]\\) is the prediction error.
+The **coarse coefficient** \\(a[k]\\) is the even sample updated with a
+quarter of each adjacent detail.
 
 ![Samples 6 and 8 predict the middle value 7. The actual middle sample is 12,
 giving a detail of +5.](figures/prediction.svg)
@@ -32,28 +50,18 @@ The prediction gives the same three-tap high-pass formula as convolution.
 Substituting the two neighboring details into the update gives the five-tap
 low-pass formula.
 
-## 2. Reverse the steps
+For the derivation starting from the taps, see Acharya and Tsai,
+[*JPEG2000 Standard for Image Compression*][acharya-tsai-dwt], § 4.4.4.5,
+pp. 99–101. The worked Le Gall 5/3 example groups the taps by parity into
+a polyphase matrix, then factors it into the predict and update steps.
 
-```text
-Forward: (e, o) -- predict --> (e, d) -- update --> (a, d)
-Inverse: (a, d) -- undo update --> (e, d) -- undo predict --> (e, o)
-```
+[acharya-tsai-dwt]: https://doi.org/10.1002/0471653748.ch4
 
-Each inverse step reads the same neighbors as its forward step and reverses
-the sign of the correction. Interleave the recovered branches to rebuild the
-line.
+The inverse simply reverses the steps: subtract the update, add back the
+prediction, then interleave the recovered even and odd samples.
 
-With one unit coarse coefficient and all other coefficients zero, the inverse
-gives the half-step samples of the
-[synthesis tent](01-introduction.md#the-two-synthesis-functions). With
-one unit detail instead, undoing the update subtracts a quarter at each
-adjacent coarse position. Undoing the prediction interpolates those
-corrections and adds the detail at the midpoint, giving the synthesis wavelet.
-
-## 3. Reversible lifting in JPEG 2000
-
-JPEG 2000 rounds each correction so the reversible 5/3 maps integers to
-integers (ITU-T T.800, Annex F.4):
+JPEG 2000's reversible 5/3 rounds each correction to keep the coefficients
+integer (ITU-T T.800, Annex F.4):
 
 \\[
 d[k]=o[k]-\left\lfloor\frac{e[k]+e[k+1]}{2}\right\rfloor,
@@ -61,109 +69,111 @@ d[k]=o[k]-\left\lfloor\frac{e[k]+e[k+1]}{2}\right\rfloor,
 a[k]=e[k]+\left\lfloor\frac{d[k-1]+d[k]+2}{4}\right\rfloor.
 \\]
 
-The floor rounds toward negative infinity. The update uses details computed
-with the rounded prediction, so rounding the convolution outputs can give
-different coefficients. Inversion still works: subtract the rounded update,
-then add back the rounded prediction.
+The floor rounds toward negative infinity. Adding 2 before dividing by 4
+rounds the update to the nearest integer, with ties toward positive
+infinity. The update uses details computed from the rounded prediction,
+so rounding the convolution outputs can give different coefficients. The
+inverse recomputes the same rounded corrections in reverse order.
 
-At either end of a line, JPEG 2000 reflects about the endpoint: when a
-neighbor is missing, use the other neighbor twice. Parity comes from the
-component coordinates, so a line starting at an odd coordinate starts in
-the detail branch. A one-sample line is unchanged at an even coordinate and
-doubled at an odd one.
-
-### Example: an odd sample above its prediction
-
-The line \\(x=(2,4,6,12,8,7,6,6)\\) starts at coordinate 0. Splitting by
-coordinate gives even samples \\(e=(2,6,8,6)\\) and odd samples
-\\(o=(4,12,7,6)\\).
-
-**Predict.** Average the even neighbors and round down to get the prediction
-\\(p[k]\\). Subtract it from the odd sample to get the detail:
-
-\\[
-p[k]=\left\lfloor\frac{e[k]+e[k+1]}{2}\right\rfloor,
-\qquad d[k]=o[k]-p[k].
-\\]
-
-At the right endpoint, reflection gives \\(e[4]=e[3]=6\\), so the final
-prediction uses 6 twice.
-
-| Odd coordinate \\(2k+1\\) | Prediction \\(p[k]\\) | Detail \\(d[k]\\) |
-|---|---|---|
-| 1 | \\(\lfloor(2+6)/2\rfloor=4\\) | \\(4-4=0\\) |
-| 3 | \\(\lfloor(6+8)/2\rfloor=7\\) | \\(12-7=5\\) |
-| 5 | \\(\lfloor(8+6)/2\rfloor=7\\) | \\(7-7=0\\) |
-| 7 | \\(\lfloor(6+6)/2\rfloor=6\\) | \\(6-6=0\\) |
-
-**Update.** Sum the two adjacent details. Add 2, divide by 4, and round
-down to get the update correction \\(u[k]\\). Adding 2 before division
-rounds one quarter of the detail sum to the nearest integer, with ties
-toward positive infinity. Add the correction to the original even sample:
-
-\\[
-u[k]=\left\lfloor\frac{d[k-1]+d[k]+2}{4}\right\rfloor,
-\qquad a[k]=e[k]+u[k].
-\\]
-
-At the left endpoint, reflection gives \\(d[-1]=d[0]=0\\).
-
-| Even coordinate \\(2k\\) | Update correction \\(u[k]\\) | Coarse coefficient \\(a[k]\\) |
-|---|---|---|
-| 0 | \\(\lfloor(0+0+2)/4\rfloor=\lfloor 2/4\rfloor=0\\) | \\(2+0=2\\) |
-| 2 | \\(\lfloor(0+5+2)/4\rfloor=\lfloor 7/4\rfloor=1\\) | \\(6+1=7\\) |
-| 4 | \\(\lfloor(5+0+2)/4\rfloor=\lfloor 7/4\rfloor=1\\) | \\(8+1=9\\) |
-| 6 | \\(\lfloor(0+0+2)/4\rfloor=\lfloor 2/4\rfloor=0\\) | \\(6+0=6\\) |
-
-The sample at coordinate 3 is 5 above its prediction. That detail raises
-both neighboring coarse coefficients by 1. The output is
-\\(a=(2,7,9,6)\\) and \\(d=(0,5,0,0)\\).
-
-> **Note: Convolution agrees with unrounded lifting.** For the same line,
-> reflect the samples needed at the ends: \\(x[-2]=6\\), \\(x[-1]=4\\), and
-> \\(x[8]=6\\). Keep the low-pass sums at even coordinates and the high-pass
-> sums at odd coordinates.
->
-> | \\(k\\) | Coarse \\(a[k]\\) at \\(2k\\) | Detail \\(d[k]\\) at \\(2k+1\\) |
-> |---|---|---|
-> | 0 | \\((-6+8+12+8-6)/8=2\\) | \\((-2+8-6)/2=0\\) |
-> | 1 | \\((-2+8+36+24-8)/8=7.25\\) | \\((-6+24-8)/2=5\\) |
-> | 2 | \\((-6+24+48+14-6)/8=9.25\\) | \\((-8+14-6)/2=0\\) |
-> | 3 | \\((-8+14+36+12-6)/8=6\\) | \\((-6+12-6)/2=0\\) |
->
-> These coefficients match linear lifting exactly. In the reversible
-> JPEG 2000 example above, the rounded update gives \\(7\\) and \\(9\\)
-> instead of \\(7.25\\) and \\(9.25\\) for the two middle coarse coefficients.
-
-## 4. How J2K runs the forward transform on the CPU
-
-J2K lifts columns first, then rows. It packs the low-pass coefficients before
-the high-pass coefficients along each axis and applies the next level to the
-top-left (LL) band.
+Parity follows the component coordinates: a line starting at an odd
+coordinate starts in the detail branch. A one-sample line is unchanged
+at an even coordinate and doubled at an odd one.
 
 <details class="impl-ref" open>
 <summary>Implementation reference</summary>
 
-- **Exact integer path.** [The encoder's component preparation] calls
-  [`try_forward_dwt_packed_i64`], which reuses one scratch line and calls
-  [`forward_lift_53_i64_phase`]. With positive divisors, `div_euclid` gives
-  floor division even for negative sums. For an even-length line at an even
-  origin, [the fast path] subtracts the last odd sample's only even neighbor:
-  the reflected average is that neighbor itself.
-- **Packed `f32` path.** The [grayscale encoder call] uses the same rounded
-  corrections on integer-valued `f32` samples. The [5/3 lifting kernel] runs
-  predict on the high band and update on the low band. It handles mirrored
-  edges separately so interior samples can use SIMD. [Column strips] put
-  several adjacent columns in contiguous scratch memory for those operations.
+- [`forward_lift_53_i64_phase`] selects the branches by origin. With positive
+  divisors, `div_euclid` rounds down even when the sum is negative.
+- The [packed 5/3 kernel] applies the same rounded corrections to
+  integer-valued `f32` samples. It handles mirrored edges separately so
+  interior samples can use SIMD.
 
-[The encoder's component preparation]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/encode/typed_i64/prepare/transform.rs#L56-L63
-[`try_forward_dwt_packed_i64`]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/packed.rs#L782-L805
 [`forward_lift_53_i64_phase`]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt.rs#L235-L252
-[the fast path]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt.rs#L367-L393
-[grayscale encoder call]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/encode/single_tile/accelerator.rs#L421-L433
-[5/3 lifting kernel]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/lifting.rs#L710-L751
-[Column strips]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/lifting.rs#L102-L114
+[packed 5/3 kernel]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/lifting.rs#L710-L751
 
 </details>
+
+## Example: an odd sample above its prediction
+
+Use the [same five samples as the convolution example](01-introduction.md#3-worked-example-analyze-and-reconstruct-a-line):
+\\(x=(2,4,6,12,8)\\) at index 0. Split the line into even samples
+\\(e=(2,6,8)\\) and odd samples \\(o=(4,12)\\).
+
+**Analysis (without rounding).** Use the [linear lifting formulas](#predict-and-update)
+to compute the prediction \\(p[k]\\) from the even neighbors. Subtract
+it from the original odd sample \\(o[k]\\) to get the detail \\(d[k]\\).
+
+| Odd index \\(2k+1\\) | Prediction \\(p[k]\\) | Detail \\(d[k]\\) |
+|---|---|---|
+| 1 | \\((e[0]+e[1])/2=(2+6)/2=4\\) | \\(d[0]=o[0]-p[0]=4-4=0\\) |
+| 3 | \\((e[1]+e[2])/2=(6+8)/2=7\\) | \\(d[1]=o[1]-p[1]=12-7=5\\) |
+
+Use those details to compute each update correction from \\(d[k-1]\\) and
+\\(d[k]\\). Add the correction to the original even sample \\(e[k]\\) to
+get the coarse coefficient \\(a[k]\\).
+
+Reflect at the endpoints, as in convolution: \\(x[-1]=x[1]\\) and
+\\(x[5]=x[3]\\), so the missing details are \\(d[-1]=d[0]=0\\) and
+\\(d[2]=d[1]=5\\).
+
+| Even index \\(2k\\) | Update correction | Coarse coefficient \\(a[k]\\) |
+|---|---|---|
+| 0 | \\((d[-1]+d[0])/4=(0+0)/4=0\\) | \\(a[0]=e[0]+0=2+0=2\\) |
+| 2 | \\((d[0]+d[1])/4=(0+5)/4=5/4\\) | \\(a[1]=e[1]+5/4=6+5/4=29/4\\) |
+| 4 | \\((d[1]+d[2])/4=(5+5)/4=5/2\\) | \\(a[2]=e[2]+5/2=8+5/2=21/2\\) |
+
+The detail \\(d[1]=5\\) at odd index 3 feeds both neighboring coarse
+coefficients: \\(a[1]\\) at index 2 and \\(a[2]\\) at index 4.
+
+This gives the same coefficients as convolution: \\(a=(2,29/4,21/2)\\)
+and \\(d=(0,5)\\).
+
+<details class="impl-ref" open>
+<summary>Implementation reference</summary>
+
+For an even-length line starting at an even coordinate, the
+[integer fast path] subtracts the last odd sample's only even neighbor
+directly: reflection would average that neighbor with itself.
+
+[integer fast path]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt.rs#L367-L393
+
+</details>
+
+**Synthesis.** Compute the same update from the details and subtract it
+to recover the evens. Predict from those evens and add the predictions
+back to the details to recover the odds:
+
+\\[
+\begin{aligned}
+e &= (2-0,\;29/4-5/4,\;21/2-5/2)=(2,6,8),\\\\
+o &= (0+(2+6)/2,\;5+(6+8)/2)=(4,12).
+\end{aligned}
+\\]
+
+Interleave the two branches to get \\(\hat{x}=(2,4,6,12,8)\\).
+
+**With JPEG 2000 rounding.** Both predictions are already integers, so
+the details stay at \\(d=(0,5)\\). The update corrections round to
+\\((0,1,3)\\), giving \\(a=(2,7,11)\\). Subtracting those corrections
+recovers \\(e=(2,6,8)\\), so the inverse adds back the same predictions.
+
+**Operation count.** For the linear formulas, count one multiplication per
+convolution tap and one division per lifting correction. Each lifting
+correction also takes two additions or subtractions: one to sum the
+neighbors and one to apply the correction. Count the formulas as written,
+including unit taps and repeated endpoint terms.
+
+| Pass | Method | Adds/subtracts | Multiplications or divisions | Total |
+|---|---|---:|---:|---:|
+| Analysis | Convolution (3 five-tap and 2 three-tap sums) | 16 | 21 | 37 |
+| Analysis | Lifting (2 predictions and 3 updates) | 10 | 5 | 15 |
+| Synthesis | Convolution (2 dot products and a sum at each index) | 35 | 40 | 75 |
+| Synthesis | Lifting (3 undo updates and 2 undo predictions) | 10 | 5 | 15 |
+
+Skipping the zeros inserted by upsampling brings convolution synthesis
+down to 14 additions and 19 multiplications (33 operations).
+
+The \\(+2\\) in the reversible update adds one operation per coarse
+sample: three extra additions in each direction on this line.
 
 Next: [see how the row and column transforms build an image pyramid](05-image-pyramid.md).

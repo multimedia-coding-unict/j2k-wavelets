@@ -11,8 +11,9 @@ An image can change across a row or down a column. At a vertical edge,
 for example, pixel values change as we move across it horizontally.
 To capture both directions, we first transform each column into low-pass
 and high-pass parts. We then transform the rows in both parts, splitting
-each into low and high again. This gives four groups of coefficients,
-called **subbands**.
+each into low and high again. The two passes give four groups of
+coefficients, called **subbands**. J2K packs the low-pass coefficients
+before the high-pass coefficients along each axis.
 
 The first letter names the horizontal filter, the second the vertical
 filter. In the linear transform, the corresponding 2D synthesis shape is
@@ -24,6 +25,22 @@ a product of two 1D functions:
 | HL | \\(\psi(x)\phi(y)\\) | Changes across columns, such as vertical edges |
 | LH | \\(\phi(x)\psi(y)\\) | Changes across rows, such as horizontal edges |
 | HH | \\(\psi(x)\psi(y)\\) | Changes in both directions, such as corners |
+
+<details class="impl-ref" open>
+<summary>Implementation reference</summary>
+
+- [Exact integer component preparation] calls [`try_forward_dwt_packed_i64`].
+  The transform [reuses one scratch line] for the column and row passes.
+- The [grayscale encoder] has a packed `f32` path. [Column strips] put
+  several adjacent columns in contiguous scratch memory for SIMD.
+
+[Exact integer component preparation]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/encode/typed_i64/prepare/transform.rs#L56-L63
+[`try_forward_dwt_packed_i64`]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/packed.rs#L782-L805
+[reuses one scratch line]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/packed.rs#L325-L376
+[grayscale encoder]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/encode/single_tile/accelerator.rs#L421-L433
+[Column strips]: https://github.com/frames-sg/j2k/blob/703620579329a7a2e2d516d38627b112c25b2142/crates/j2k-native/src/j2c/fdwt/lifting.rs#L102-L114
+
+</details>
 
 ## Split only LL to go coarser
 
