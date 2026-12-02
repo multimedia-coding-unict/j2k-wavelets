@@ -3,7 +3,9 @@ set -euo pipefail
 
 # Space-separated Kodak PNG filenames (e.g. "1.png 8.png"). Empty selects all.
 IMAGES="${IMAGES:-}"
-MODE="53d"
+# --wavelet-only holds the color transform fixed (the harness applies the ICT
+# itself), so MODE changes only the wavelet: 53d or 97.
+MODE="${MODE:-53d}"
 
 kodak_dir=.local/test_images/kodak
 read -r -a selected <<< "$IMAGES"
@@ -25,6 +27,6 @@ read -r -a scales <<< "1 2 4 8 16 32"
 out="${OUT_DIR:-./results/kodak-lossy}"
 
 for scale in "${scales[@]}"; do
-    harness/run_harness.sh --mode "$MODE" "$@" --scale "$scale" \
+    harness/run_harness.sh --mode "$MODE" --wavelet-only "$@" --scale "$scale" \
         --out "$out/scale-$scale" -- "${images[@]}"
 done

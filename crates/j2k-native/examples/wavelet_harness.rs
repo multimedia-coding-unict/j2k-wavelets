@@ -14,6 +14,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use image::{codecs::png, ImageEncoder as _, ImageFormat};
+use j2k_codec_math::mct::{
+    ICT_FWD_CB_B, ICT_FWD_CB_G, ICT_FWD_CB_R, ICT_FWD_CR_B, ICT_FWD_CR_G, ICT_FWD_CR_R,
+    ICT_FWD_Y_B, ICT_FWD_Y_G, ICT_FWD_Y_R, ICT_INV_B_CB, ICT_INV_G_CB, ICT_INV_G_CR, ICT_INV_R_CR,
+};
 use j2k_native::{
     CpuOnlyJ2kEncodeStageAccelerator, DecodeSettings, EncodeOptions, Image,
     J2kEncodeStageAccelerator,
@@ -37,8 +41,8 @@ Encode PNG files as classic JPEG 2000 and export wavelet pyramids before and
 after quantization, plus a difference map. Directories are searched for PNGs.
 Mode 53d uses the 5/3 transform with deadzone quantization. --scale sets the
 quantization scale for 53d or 97 (default: 1).
---wavelet-only requires 53d or 97, applies the reversible color transform
-(RCT) to the first three channels before encoding, and uses --scale as an
+--wavelet-only requires 53d or 97, applies the irreversible color transform
+(ICT) to the first three channels before encoding, and uses --scale as an
 exact whole-number step in all bands, with bin-edge reconstruction.
 --timing-runs takes the median of N CPU encode and decode timings (default: 1).
 Defaults: --out results --mode 53 --levels 5, with the color transform enabled.
@@ -239,22 +243,22 @@ impl Source {
         (self.color.bytes_per_pixel() / self.color.channel_count()) * 8
     }
 
-    /// Encode, applying the harness RCT to the input samples when `rct` is
+    /// Encode, applying the harness ICT to the input samples when `ict` is
     /// set. The forward transform runs on every call so timed runs include
-    /// it. Chroma leaves the sample range, so the biased components take one
-    /// extra bit of depth.
+    /// it. Luma and chroma leave the sample range, so the biased components
+    /// take one extra bit of depth.
     fn encode_input(
         &self,
         scratch: &mut Vec<u8>,
-        rct: bool,
+        ict: bool,
         options: &EncodeOptions,
         accelerator: &mut impl J2kEncodeStageAccelerator,
     ) -> j2k_native::EncodeResult<Vec<u8>> {
-        if rct {
-            self.apply_rct(scratch);
+        if ict {
+            self.apply_ict(scratch);
         }
         j2k_native::encode_with_accelerator(
-            if rct {
+            if ict {
                 scratch.as_slice()
             } else {
                 &self.pixels
@@ -262,7 +266,7 @@ impl Source {
             self.width,
             self.height,
             u16::from(self.color.channel_count()),
-            self.bit_depth() + u8::from(rct),
+            self.bit_depth() + u8::from(ict),
             false,
             options,
             accelerator,
@@ -322,81 +326,87 @@ impl Source {
         }
     }
 
-    /// Forward reversible color transform of the first three channels,
-    /// the integer JPEG 2000 RCT:
+    /// Forward irreversible color transform of the first three channels,
+    /// the JPEG 2000 ICT (T.800 G.3), on the centered samples the codec's
+    /// own forward path uses:
     ///
     /// ```text
-    /// Y  = floor((R + 2G + B) / 4)
-    /// Cb = B - G
-    /// Cr = R - G
+    /// Y  =  0.299   R + 0.587   G + 0.114   B
+    /// Cb = -0.16875 R - 0.33126 G + 0.5     B
+    /// Cr =  0.5     R - 0.41869 G - 0.08131 B
     /// ```
     ///
-    /// The codec's own RCT runs only with the reversible 5/3 wavelet, so the
-    /// wavelet-only setup applies it here instead and encodes plain unsigned
-    /// components. Chroma needs one extra bit, and the encoder's unsigned
-    /// level shift defines the biases the decoder output must shed: luma is
-    /// stored biased by `2^(depth - 1)` and chroma by `2^depth`, all at
-    /// `depth + 1` bits. The transform runs on little-endian samples in
-    /// place, into `scratch`.
+    /// The codec pairs its own ICT with the irreversible 9/7 wavelet only,
+    /// so the wavelet-only setup applies it here instead and encodes plain
+    /// unsigned components. Each centered result is rounded into an
+    /// unsigned sample biased by `2^depth` at `depth + 1` bits; the
+    /// encoder's unsigned level shift of `2^depth` removes the bias again,
+    /// so the coded coefficients are the centered luma and chroma. The
+    /// fused multiply-adds use the codec's `mct` constants in its own
+    /// order, and the transform runs on little-endian samples in place,
+    /// into `scratch`.
     #[expect(
         clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
         clippy::cast_sign_loss,
-        reason = "biased RCT samples fit one extra bit of depth, within u32"
+        reason = "samples below 2^17 keep full f32 precision, and biased ICT samples fit one extra bit of depth, within u32"
     )]
-    fn apply_rct(&self, scratch: &mut Vec<u8>) {
+    fn apply_ict(&self, scratch: &mut Vec<u8>) {
         let depth = self.bit_depth();
         let sample_bytes = usize::from(depth.div_ceil(8));
         let out_sample_bytes = usize::from((depth + 1).div_ceil(8));
         let components = usize::from(self.color.channel_count());
-        let chroma_bias = 1_u32 << depth;
-        let luma_bias = chroma_bias / 2;
+        let bias = 2.0_f32.powi(i32::from(depth));
+        let level_shift = bias / 2.0;
         scratch.clear();
         for pixel in self.pixels.chunks_exact(components * sample_bytes) {
             let sample = |channel: usize| {
                 read_le_sample(&pixel[channel * sample_bytes..(channel + 1) * sample_bytes])
             };
-            let (r, g, b) = (sample(0), sample(1), sample(2));
-            write_le_sample(scratch, (r + 2 * g + b) / 4 + luma_bias, out_sample_bytes);
-            write_le_sample(
-                scratch,
-                (i64::from(b) - i64::from(g) + i64::from(chroma_bias)) as u32,
-                out_sample_bytes,
-            );
-            write_le_sample(
-                scratch,
-                (i64::from(r) - i64::from(g) + i64::from(chroma_bias)) as u32,
-                out_sample_bytes,
-            );
+            let centered = |channel: usize| sample(channel) as f32 - level_shift;
+            let (r, g, b) = (centered(0), centered(1), centered(2));
+            let y = ICT_FWD_Y_B.mul_add(b, ICT_FWD_Y_R.mul_add(r, ICT_FWD_Y_G * g));
+            let cb = ICT_FWD_CB_B.mul_add(b, ICT_FWD_CB_R.mul_add(r, ICT_FWD_CB_G * g));
+            let cr = ICT_FWD_CR_B.mul_add(b, ICT_FWD_CR_R.mul_add(r, ICT_FWD_CR_G * g));
+            for value in [y, cb, cr] {
+                write_le_sample(scratch, (value + bias).round() as u32, out_sample_bytes);
+            }
             for channel in 3..components {
                 write_le_sample(scratch, sample(channel), out_sample_bytes);
             }
         }
     }
 
-    /// Undo the RCT input biasing and map quantized luma and chroma back to
-    /// RGB with the integer inverse RCT:
+    /// Undo the ICT input biasing and map quantized luma and chroma back to
+    /// RGB with the inverse ICT (T.800 G.3):
     ///
     /// ```text
-    /// G = Y - floor((Cb + Cr) / 4)
-    /// R = Cr + G
-    /// B = Cb + G
+    /// R = Y + 1.402 Cr
+    /// G = Y - 0.34413 Cb - 0.71414 Cr
+    /// B = Y + 1.772 Cb
     /// ```
     ///
     /// `biased` holds the interleaved decoded components at `depth + 1`
-    /// bits. Quantization error leaves chroma outside its source range, so
-    /// the recovered samples clip to the source depth like a decoder.
+    /// bits. Unbiasing sheds `2^depth` from each transformed channel, and
+    /// the recovered centered samples re-add the level shift of
+    /// `2^(depth - 1)` before rounding. Quantization and the ICT's own
+    /// rounding leave the recovered samples outside their source range, so
+    /// they clip to the source depth like a decoder. Unlike the RCT it
+    /// replaces, the ICT is irreversible: even a unit quantization step
+    /// keeps the recovered samples within about one unit of the input.
     #[expect(
         clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
         clippy::cast_sign_loss,
-        reason = "clamped samples fit the source depth, within u32"
+        reason = "decoded samples below 2^17 keep full f32 precision, and clamped samples fit the source depth, within u32"
     )]
-    fn inverse_rct(&self, biased: &[u8]) -> Vec<u8> {
+    fn inverse_ict(&self, biased: &[u8]) -> Vec<u8> {
         let depth = self.bit_depth();
         let sample_bytes = usize::from(depth.div_ceil(8));
         let in_sample_bytes = usize::from((depth + 1).div_ceil(8));
         let components = usize::from(self.color.channel_count());
-        let chroma_bias = 1_i64 << depth;
-        let luma_bias = chroma_bias / 2;
+        let bias = 2.0_f32.powi(i32::from(depth));
+        let level_shift = bias / 2.0;
         let max_value = (1_i64 << depth) - 1;
         let mut output = Vec::new();
         for pixel in biased.chunks_exact(components * in_sample_bytes) {
@@ -405,14 +415,20 @@ impl Source {
                     &pixel[channel * in_sample_bytes..(channel + 1) * in_sample_bytes],
                 ))
             };
-            let y = sample(0) - luma_bias;
-            let cb = sample(1) - chroma_bias;
-            let cr = sample(2) - chroma_bias;
-            // A right shift floors negative sums like the decoder's inverse
-            // RCT; truncating division would not.
-            let green = y - ((cb + cr) >> 2);
-            for value in [cr + green, green, cb + green] {
-                write_le_sample(&mut output, value.clamp(0, max_value) as u32, sample_bytes);
+            let y = sample(0) as f32 - bias;
+            let cb = sample(1) as f32 - bias;
+            let cr = sample(2) as f32 - bias;
+            // The fused expressions of the codec's inverse ICT.
+            let r = ICT_INV_R_CR.mul_add(cr, y);
+            let g = ICT_INV_G_CR.mul_add(cr, ICT_INV_G_CB.mul_add(cb, y));
+            let b = ICT_INV_B_CB.mul_add(cb, y);
+            for value in [r, g, b] {
+                let recovered = (value + level_shift).round() as i64;
+                write_le_sample(
+                    &mut output,
+                    recovered.clamp(0, max_value) as u32,
+                    sample_bytes,
+                );
             }
             for channel in 3..components {
                 let value = sample(channel).clamp(0, max_value);
@@ -516,11 +532,11 @@ fn encode_options(
 fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let components = source.color.channel_count();
     let quantized = !matches!(mode, Mode::Reversible);
-    // The codec pairs the RCT with the reversible wavelet only, so the
+    // The codec pairs the ICT with the irreversible 9/7 wavelet only, so the
     // wavelet-only setup applies it to the input pixels instead. Images with
     // fewer than three channels keep coding their channels directly.
-    let rct = args.wavelet_only && components >= 3;
-    let encode_depth = source.bit_depth() + u8::from(rct);
+    let ict = args.wavelet_only && components >= 3;
+    let encode_depth = source.bit_depth() + u8::from(ict);
     let decode_layout = controlled::Layout {
         width: source.width,
         height: source.height,
@@ -534,7 +550,7 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let mut pyramid = Pyramid::new(source.width, source.height, args.levels, components);
     let mut encoded = {
         let mut scratch = Vec::new();
-        source.encode_input(&mut scratch, rct, &options, &mut pyramid)?
+        source.encode_input(&mut scratch, ict, &options, &mut pyramid)?
     };
     if args.wavelet_only {
         pyramid.require_uniform_step(scale)?;
@@ -544,7 +560,7 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let (_, encode_ms) = time_runs(args.timing_runs, || {
         Ok(source.encode_input(
             &mut scratch,
-            rct,
+            ict,
             &options,
             &mut CpuOnlyJ2kEncodeStageAccelerator,
         )?)
@@ -552,8 +568,8 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let (mut decoded, decode_ms) = time_runs(args.timing_runs, || {
         if args.wavelet_only {
             let biased = controlled::decode(&decode_layout, &encoded)?;
-            if rct {
-                return Ok(source.inverse_rct(&biased));
+            if ict {
+                return Ok(source.inverse_ict(&biased));
             }
             Ok(biased)
         } else {
@@ -561,16 +577,19 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
         }
     })?;
     let exact = decoded == source.pixels;
-    let expect_exact = !quantized
-        || (options.reversible_deadzone_quantization && scale.to_bits() == 1.0_f32.to_bits());
+    // The harness-applied ICT is irreversible, so only the plain modes can
+    // reproduce the input samples exactly.
+    let expect_exact = !ict
+        && (!quantized
+            || (options.reversible_deadzone_quantization && scale.to_bits() == 1.0_f32.to_bits()));
     if expect_exact && !exact {
         return Err("reversible round-trip did not reproduce the input samples".into());
     }
     let psnr_db = (!exact).then(|| source.psnr_db(&decoded));
 
     let midpoint = !options.reversible && !args.wavelet_only;
-    let channels = if rct {
-        rct_channel_names(usize::from(components))
+    let channels = if ict {
+        ict_channel_names(usize::from(components))
     } else {
         source.channel_names(options.use_mct)
     };
@@ -581,8 +600,8 @@ fn export(source: &Source, dir: &Path, mode: Mode, args: &Args) -> Result<()> {
     let image_area = f64::from(source.width) * f64::from(source.height);
     let bytes = u32::try_from(encoded.len())?;
     let bpp = 8.0 * f64::from(bytes) / image_area;
-    let color_transform = if rct {
-        "RCT"
+    let color_transform = if ict {
+        "ICT"
     } else if !options.use_mct {
         "none"
     } else if options.reversible {
@@ -681,8 +700,8 @@ fn write_summary(source: &Source, dir: &Path, summary: &Summary) -> Result<()> {
     Ok(())
 }
 
-/// Channel names for the harness-applied RCT.
-fn rct_channel_names(components: usize) -> &'static [&'static str] {
+/// Channel names for the harness-applied ICT.
+fn ict_channel_names(components: usize) -> &'static [&'static str] {
     if components >= 4 {
         &["Y", "Cb", "Cr", "Alpha"]
     } else {
@@ -768,7 +787,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn rct_source() -> Source {
+    fn ict_source() -> Source {
         Source {
             width: 13,
             height: 9,
@@ -780,19 +799,32 @@ mod tests {
     }
 
     #[test]
-    fn rct_input_and_inverse_recover_the_original_samples() {
-        let source = rct_source();
+    fn ict_input_and_inverse_recover_the_original_samples_closely() {
+        // The ICT is irreversible: each forward component is rounded, and
+        // the inverse coefficients (largest 1.772) spread that error across
+        // the recovered RGB samples. The spread stays below one unit before
+        // the inverse's own rounding, so no sample can be off by more than
+        // one.
+        let source = ict_source();
         let mut biased = Vec::new();
-        source.apply_rct(&mut biased);
-        assert_eq!(source.inverse_rct(&biased), source.pixels);
+        source.apply_ict(&mut biased);
+        let recovered = source.inverse_ict(&biased);
+        let worst = source
+            .pixels
+            .iter()
+            .zip(&recovered)
+            .map(|(&input, &output)| i64::from(input).abs_diff(i64::from(output)))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "worst sample error {worst}");
     }
 
     #[test]
-    fn wavelet_only_rct_round_trips_exactly_at_a_unit_step() {
-        // A unit deadzone step carries every integer coefficient exactly, so
-        // the whole RCT, 5/3, and reconstruction pipeline must reproduce the
-        // input RGB samples.
-        let source = rct_source();
+    fn wavelet_only_ict_stays_close_to_the_input_at_a_unit_step() {
+        // A unit deadzone step carries every quantized coefficient exactly,
+        // so the only error left is the ICT's own rounding, which the
+        // inverse keeps within a sample of the input RGB.
+        let source = ict_source();
         let args = Args {
             out: PathBuf::new(),
             modes: &[],
@@ -826,12 +858,20 @@ mod tests {
             depth: source.bit_depth() + 1,
         };
         let biased = controlled::decode(&layout, &encoded).unwrap();
-        assert_eq!(source.inverse_rct(&biased), source.pixels);
+        let recovered = source.inverse_ict(&biased);
+        let worst = source
+            .pixels
+            .iter()
+            .zip(&recovered)
+            .map(|(&input, &output)| i64::from(input).abs_diff(i64::from(output)))
+            .max()
+            .unwrap();
+        assert!(worst <= 1, "worst sample error {worst}");
     }
 
     #[test]
     fn wavelet_only_matches_steps_and_overrides_97_reconstruction() {
-        let source = rct_source();
+        let source = ict_source();
         let step = 11.0;
         let args = Args {
             out: PathBuf::new(),
