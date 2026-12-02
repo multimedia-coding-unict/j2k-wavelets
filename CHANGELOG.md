@@ -75,12 +75,16 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
 
 - The wavelet harness's `--wavelet-only` option compares 5/3 and 9/7
   with the same deadzone step and reconstruction rule, applying the
-  irreversible color transform to the input pixels before encoding.
+  irreversible color transform to the input pixels before encoding. The
+  Kodak sweep compares both wavelets with uniform or synthesis-weighted
+  steps and bin-edge or midpoint reconstruction.
 
 - **Breaking:** `j2k_native::EncodeOptions` has a new public field,
   `reversible_deadzone_quantization`, which enables deadzone quantization
   with the 5/3 wavelet. Struct literals must set the field or start from
   `EncodeOptions::default()` to keep the existing behavior.
+- Raw-pixel 5/3 deadzone encoding accepts per-component, per-band
+  quantization profiles. Each weight multiplies the absolute 5/3 step.
 
 - Reversible 5/3 lossless encodes now dynamically raise a subband's `QCD`
   or `QCC` exponent when multi-level lifting coefficients exceed the

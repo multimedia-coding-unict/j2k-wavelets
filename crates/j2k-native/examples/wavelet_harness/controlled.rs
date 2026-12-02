@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use j2k_native::{
-    decode_j2k_code_block_scalar_with_workspace, irreversible_quantization_step_for_subband,
-    DecodeSettings, DecoderContext, HtCodeBlockDecoder, Image,
-    IrreversibleQuantizationSubbandScales, J2kClassicReconstruction, J2kCodeBlockDecodeJob,
+    decode_j2k_code_block_scalar_with_workspace,
+    decode_j2k_code_block_scalar_with_workspace_midpoint,
+    irreversible_quantization_step_for_subband, DecodeSettings, DecoderContext, HtCodeBlockDecoder,
+    Image, IrreversibleQuantizationSubbandScales, J2kClassicReconstruction, J2kCodeBlockDecodeJob,
     J2kCodeBlockDecodeWorkspace, J2kSubBandType,
 };
 
@@ -19,16 +20,19 @@ pub(super) struct Layout {
     pub(super) depth: u8,
 }
 
-pub(super) fn profile(
-    source: &Source,
+pub(super) fn levels(source: &Source, requested: u8) -> u8 {
+    requested.min(j2k_types::encode_geometry::maximum_decomposition_levels(
+        source.width,
+        source.height,
+    ))
+}
+
+pub(super) fn uniform_97_profile(
+    components: u8,
     bit_depth: u8,
     levels: u8,
     step: f32,
 ) -> Result<Vec<Vec<f32>>> {
-    let levels = levels.min(j2k_types::encode_geometry::maximum_decomposition_levels(
-        source.width,
-        source.height,
-    ));
     let mut weights = vec![band_weight(
         bit_depth,
         levels,
@@ -46,7 +50,55 @@ pub(super) fn profile(
             weights.push(band_weight(bit_depth, level, levels, band, gain, step)?);
         }
     }
-    Ok(vec![weights; usize::from(source.color.channel_count())])
+    Ok(vec![weights; usize::from(components)])
+}
+
+pub(super) fn weighted_53_profile(components: u8, levels: u8, scale: f32) -> Vec<Vec<f32>> {
+    // Work in the linearized 5/3 synthesis basis, ignoring edge extension
+    // and lifting floors. At the finest level, the low impulse is a tent
+    // [1, 2, 1]/2 and the high impulse is [-1, -2, 6, -2, -1]/8.
+    // Each finer low-pass inverse linearly interpolates between those taps.
+    let energies = |level: u8| {
+        let spacing = 2.0_f64.powi(i32::from(level) - 1);
+        let adjacent = (spacing - 1.0 / spacing) / 3.0;
+        let squares = spacing - adjacent;
+        (
+            1.5 * squares + adjacent,
+            0.71875 * squares - 0.3125 * adjacent,
+        )
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "narrow the rounded step once to the codec's f32 input"
+    )]
+    let step = |norm: f64| (f64::from(scale) / norm).round().max(1.0) as f32;
+    let mut steps = vec![step(if levels == 0 { 1.0 } else { energies(levels).0 })];
+    for level in (1..=levels).rev() {
+        let (low, high) = energies(level);
+        let mixed = step((low * high).sqrt());
+        steps.extend([mixed, mixed, step(high)]);
+    }
+    vec![steps; usize::from(components)]
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "narrow the positive scale once to the codec's f32 input"
+)]
+pub(super) fn weighted_97_scale(levels: u8, scale: f32) -> f32 {
+    // The default 9/7 norms include a factor of two per high-pass axis,
+    // canceled in the stored step by that band's log_gain. Cancel the
+    // remaining common factors so the actual step is scale / synthesis norm.
+    // The encoder normalizes to the first-level LL or HL norm in
+    // D97_ENERGY_GAINS (quantize.rs).
+    let low_energy = 1.965_907_314_575_295_7_f64;
+    let high_energy = 2.080_871_927_589_849_f64;
+    let reference = match levels {
+        0 => 1.0,
+        1 => low_energy,
+        _ => (low_energy * high_energy).sqrt(),
+    };
+    (f64::from(scale) * f64::from(profile_scale()) / reference) as f32
 }
 
 pub(super) fn profile_scale() -> f32 {
@@ -92,9 +144,9 @@ fn band_weight(
 }
 
 pub(super) fn remove_redundant_qcc(encoded: &mut Vec<u8>) -> Result<()> {
-    // The 9/7 encoder writes a QCC for each row of the profile. For this
-    // experiment all components share the QCD, so omit the duplicate markers
-    // before counting bytes. This leaves the tile-part lengths unchanged.
+    // The profile API writes one QCC per component. For this experiment all
+    // components share the QCD, so omit the duplicate markers before counting
+    // bytes. This leaves the tile-part lengths unchanged.
     let mut offset = 2; // After SOC.
     let mut qcd = 0..0;
     let mut qcc = None::<std::ops::Range<usize>>;
@@ -126,17 +178,74 @@ pub(super) fn remove_redundant_qcc(encoded: &mut Vec<u8>) -> Result<()> {
     Err("could not find the tile part after the wavelet-only main header".into())
 }
 
-#[derive(Default)]
-struct BinEdgeDecoder(J2kCodeBlockDecodeWorkspace);
+#[derive(Clone, Copy)]
+pub(super) enum Reconstruction {
+    Edge,
+    Midpoint,
+    IntegerMidpoint,
+}
 
-impl HtCodeBlockDecoder for BinEdgeDecoder {
+impl Reconstruction {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Edge => "bin_edge",
+            Self::Midpoint | Self::IntegerMidpoint => "bin_midpoint",
+        }
+    }
+}
+
+fn integer_midpoint_offset(step: f32) -> f32 {
+    // A nonzero bin of width n holds n integers starting at the bin edge.
+    // Pick the middle one, rounding half-integer ties toward zero.
+    ((step - 1.0) * 0.5).floor()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "reconstructed coefficients use the unquantized f32 domain"
+)]
+pub(super) fn reconstruct(bin: i32, step: f32, reconstruction: Reconstruction) -> f32 {
+    let value = bin as f32;
+    match reconstruction {
+        Reconstruction::Edge => value * step,
+        Reconstruction::Midpoint => (value + 0.5 * bin.signum() as f32) * step,
+        Reconstruction::IntegerMidpoint if bin != 0 => {
+            value * step + integer_midpoint_offset(step).copysign(value)
+        }
+        Reconstruction::IntegerMidpoint => 0.0,
+    }
+}
+
+struct ControlledDecoder {
+    workspace: J2kCodeBlockDecodeWorkspace,
+    reconstruction: Reconstruction,
+}
+
+impl HtCodeBlockDecoder for ControlledDecoder {
     fn decode_j2k_code_block_with_reconstruction(
         &mut self,
         job: J2kCodeBlockDecodeJob<'_>,
         output: &mut [f32],
         _reconstruction: J2kClassicReconstruction,
     ) -> j2k_native::Result<bool> {
-        decode_j2k_code_block_scalar_with_workspace(job, output, &mut self.0)?;
+        if matches!(self.reconstruction, Reconstruction::Midpoint) {
+            decode_j2k_code_block_scalar_with_workspace_midpoint(job, output, &mut self.workspace)?;
+        } else {
+            decode_j2k_code_block_scalar_with_workspace(job, output, &mut self.workspace)?;
+            if matches!(self.reconstruction, Reconstruction::IntegerMidpoint) {
+                let offset = integer_midpoint_offset(job.dequantization_step);
+                for row in output
+                    .chunks_mut(job.output_stride)
+                    .take(job.height as usize)
+                {
+                    for value in &mut row[..job.width as usize] {
+                        if *value != 0.0 {
+                            *value += offset.copysign(*value);
+                        }
+                    }
+                }
+            }
+        }
         Ok(true)
     }
 }
@@ -146,11 +255,20 @@ impl HtCodeBlockDecoder for BinEdgeDecoder {
     clippy::cast_sign_loss,
     reason = "rounded plane samples clip to the layout depth before packing"
 )]
-pub(super) fn decode(layout: &Layout, encoded: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn decode(
+    layout: &Layout,
+    encoded: &[u8],
+    reconstruction: Reconstruction,
+) -> Result<Vec<u8>> {
     let image = Image::new(encoded, &DecodeSettings::strict())?;
     let mut context = DecoderContext::default();
-    let decoded =
-        image.decode_components_with_ht_decoder(&mut context, &mut BinEdgeDecoder::default())?;
+    let decoded = image.decode_components_with_ht_decoder(
+        &mut context,
+        &mut ControlledDecoder {
+            workspace: J2kCodeBlockDecodeWorkspace::default(),
+            reconstruction,
+        },
+    )?;
     let components = layout.components;
     let depth = layout.depth;
     let sample_bytes = usize::from(depth.div_ceil(8));

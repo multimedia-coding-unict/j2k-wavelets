@@ -13,7 +13,7 @@ use j2k_types::encode_geometry::encode_dwt_level_dimensions;
 use serde::Serialize;
 use serde_json::json;
 
-use super::{Mode, Result};
+use super::{controlled::reconstruct, Mode, Reconstruction, Result};
 
 const PANEL_PADDING: u32 = 8;
 
@@ -147,7 +147,7 @@ impl Pyramid {
         mode: Mode,
         bit_depth: u8,
         channels: &[&str],
-        midpoint: bool,
+        reconstruction: Reconstruction,
     ) -> Result<()> {
         if self.coefficients.len() != self.bands.len() * usize::from(self.components)
             || channels.len() != usize::from(self.components)
@@ -182,7 +182,7 @@ impl Pyramid {
             .enumerate()
         {
             let x = PANEL_PADDING + u32::try_from(index)? * (self.width + PANEL_PADDING);
-            let maps = self.pack_component(bands, midpoint)?;
+            let maps = self.pack_component(bands, reconstruction)?;
             for (montage, panel) in [
                 (&mut unquantized_montage, &maps.unquantized),
                 (&mut quantized_montage, &maps.quantized),
@@ -256,7 +256,7 @@ impl Pyramid {
     fn pack_component(
         &self,
         coefficients: &[CapturedBand],
-        midpoint: bool,
+        reconstruction: Reconstruction,
     ) -> Result<ComponentMaps<'_>> {
         let stride = self.width as usize;
         let count = stride * self.height as usize;
@@ -297,7 +297,7 @@ impl Pyramid {
                 for (x, (&value, &bin)) in (band.x..).zip(unquantized.iter().zip(quantized)) {
                     quantized_min = quantized_min.min(bin);
                     quantized_max = quantized_max.max(bin);
-                    let reconstructed = reconstruct(bin, samples.step, midpoint);
+                    let reconstructed = reconstruct(bin, samples.step, reconstruction);
                     maps.unquantized
                         .put_pixel(x, y, shade(value, scale, band.resolution));
                     maps.quantized
@@ -383,20 +383,6 @@ impl J2kEncodeStageAccelerator for Pyramid {
         });
         Ok(Some(encoded))
     }
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "reconstructed coefficients use the unquantized f32 domain"
-)]
-fn reconstruct(bin: i32, step: f32, midpoint: bool) -> f32 {
-    let value = bin as f32;
-    let offset = if midpoint {
-        0.5 * (bin.signum() as f32)
-    } else {
-        0.0
-    };
-    (value + offset) * step
 }
 
 fn display_magnitude(value: f32, resolution: usize) -> f32 {
@@ -486,7 +472,7 @@ mod tests {
         assert_eq!(decoded_bands.len(), 7);
         assert_eq!(pyramid.coefficients.len(), decoded_bands.len());
         let maps = pyramid
-            .pack_component(&pyramid.coefficients, false)
+            .pack_component(&pyramid.coefficients, Reconstruction::Edge)
             .unwrap();
         assert_eq!(maps.unquantized, maps.quantized);
         assert!(maps.diff.as_raw().iter().all(|&pixel| pixel == 0));

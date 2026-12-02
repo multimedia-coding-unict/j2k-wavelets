@@ -379,12 +379,9 @@ fn append_reversible_deadzone_step_sizes(
         } else {
             1.0
         };
-    // QCD order: LL, then HL, LH, HH from the coarsest level to the finest.
-    let log_gains = [0u8, 1, 1, 2];
     let step_count = 1usize + usize::from(num_decompositions) * 3;
     for index in 0..step_count {
-        let log_gain = log_gains[if index == 0 { 0 } else { 1 + (index - 1) % 3 }];
-        let range_bits = bit_depth.saturating_add(log_gain);
+        let range_bits = deadzone_range_bits(bit_depth, index, num_decompositions);
         let step = QuantStepSize::from_delta(range_bits, scale);
         if u16::from(guard_bits) + step.exponent > 32 {
             return Err(EncodeError::InvalidInput {
@@ -394,6 +391,16 @@ fn append_reversible_deadzone_step_sizes(
         step_sizes.push(step);
     }
     Ok(())
+}
+
+fn deadzone_range_bits(bit_depth: u8, index: usize, levels: u8) -> u8 {
+    let (band, _) = qcd_band(index, levels);
+    let log_gain = match band {
+        J2kSubBandType::LowLow => 0,
+        J2kSubBandType::HighLow | J2kSubBandType::LowHigh => 1,
+        J2kSubBandType::HighHigh => 2,
+    };
+    bit_depth.saturating_add(log_gain)
 }
 
 /// Decomposition levels implied by a QCD/QCC step or profile row length.
@@ -418,6 +425,10 @@ pub(crate) fn profile_is_unity(profile: &[Vec<f32>]) -> bool {
 /// must be representable. A tiny or huge weight, or a global scale that would
 /// clamp some steps and not others, is rejected rather than silently changing
 /// the profile's ratios.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "profile application uses the quantizer and component settings directly"
+)]
 pub(crate) fn apply_component_profile(
     steps: &mut [QuantStepSize],
     bit_depth: u8,
@@ -426,6 +437,7 @@ pub(crate) fn apply_component_profile(
     irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
     profile: Option<&[Vec<f32>]>,
     component: usize,
+    reversible_deadzone: bool,
 ) -> EncodeResult<()> {
     let Some(profile) = profile else {
         return Ok(());
@@ -443,19 +455,34 @@ pub(crate) fn apply_component_profile(
     }
     let levels = levels_for_band_count(steps.len())?;
     for (index, (step, &weight)) in steps.iter_mut().zip(weights).enumerate() {
-        let delta = irreversible_step_delta(
-            bit_depth,
-            guard_bits,
-            irreversible_quantization_scale,
-            irreversible_quantization_subband_scales,
-            index,
-            qcd_synthesis_norm_weight(index, levels),
-            weight,
-        );
+        let (range_bits, delta) = if reversible_deadzone {
+            (
+                deadzone_range_bits(bit_depth, index, levels),
+                irreversible_quantization_scale * weight,
+            )
+        } else {
+            (
+                bit_depth,
+                irreversible_step_delta(
+                    bit_depth,
+                    guard_bits,
+                    irreversible_quantization_scale,
+                    irreversible_quantization_subband_scales,
+                    index,
+                    qcd_synthesis_norm_weight(index, levels),
+                    weight,
+                ),
+            )
+        };
         *step =
-            QuantStepSize::try_from_delta(bit_depth, delta).ok_or(EncodeError::InvalidInput {
+            QuantStepSize::try_from_delta(range_bits, delta).ok_or(EncodeError::InvalidInput {
                 what: "quantization profile step is outside the representable QCD/QCC range",
             })?;
+        if reversible_deadzone && u16::from(guard_bits) + step.exponent > 32 {
+            return Err(EncodeError::InvalidInput {
+                what: "deadzone quantization profile step exceeds the 32-bit coded bitplane limit",
+            });
+        }
     }
     Ok(())
 }
@@ -1367,6 +1394,7 @@ mod tests {
             IrreversibleQuantizationSubbandScales::default(),
             Some(&[weights]),
             0,
+            false,
         )?;
         Ok(steps[0].delta(8))
     }
@@ -1410,6 +1438,7 @@ mod tests {
             IrreversibleQuantizationSubbandScales::default(),
             Some(&[vec![0.25; 7]]),
             0,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -1428,8 +1457,17 @@ mod tests {
         };
         let mut steps =
             compute_step_sizes_with_irreversible_profile(8, 0, false, false, 2, 1e20, scales);
-        apply_component_profile(&mut steps, 8, 2, 1e20, scales, Some(&[vec![1e-40]]), 0)
-            .expect("the complete positive product is approximately 0.25");
+        apply_component_profile(
+            &mut steps,
+            8,
+            2,
+            1e20,
+            scales,
+            Some(&[vec![1e-40]]),
+            0,
+            false,
+        )
+        .expect("the complete positive product is approximately 0.25");
         assert_eq!((steps[0].exponent, steps[0].mantissa), (10, 0));
     }
 
@@ -1460,7 +1498,8 @@ mod tests {
             quantization_scale_bounds(8, 2, scales, Some(&profile), 1, MAX_STEP_EXPONENT);
         let accepted = |scale| {
             let mut steps = compute_step_sizes_with_irreversible_scale(8, 1, false, 2, scale);
-            apply_component_profile(&mut steps, 8, 2, scale, scales, Some(&profile), 0).is_ok()
+            apply_component_profile(&mut steps, 8, 2, scale, scales, Some(&profile), 0, false)
+                .is_ok()
         };
         assert!(lower > 7.0 && lower <= 8.0);
         // HH weight 8 on a one-level HH norm weight of 0.944752: 511.875 / 1.889504.
@@ -1480,7 +1519,8 @@ mod tests {
         let ceiling = profile_scale_ceiling(8, 2, 1.0, scales, &profile);
         let representable = |scale: f32| {
             let mut steps = compute_step_sizes_with_irreversible_scale(8, 2, false, 2, scale);
-            apply_component_profile(&mut steps, 8, 2, scale, scales, Some(&profile), 0).is_ok()
+            apply_component_profile(&mut steps, 8, 2, scale, scales, Some(&profile), 0, false)
+                .is_ok()
         };
         assert!(ceiling > 1.0 && ceiling.to_bits() != ceiling.round().to_bits());
         assert!(representable(ceiling));
@@ -1574,6 +1614,29 @@ mod tests {
         for (&range_bits, step) in range_bits.iter().zip(&doubled) {
             assert!((step.delta(range_bits) - 2.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn reversible_deadzone_profile_weights_absolute_steps() {
+        let scales = IrreversibleQuantizationSubbandScales::default();
+        let mut steps =
+            compute_step_sizes_with_irreversible_profile(8, 1, true, true, 2, 4.0, scales);
+        apply_component_profile(
+            &mut steps,
+            8,
+            2,
+            4.0,
+            scales,
+            Some(&[vec![0.25, 0.5, 0.75, 2.0]]),
+            0,
+            true,
+        )
+        .unwrap();
+        let deltas = steps
+            .iter()
+            .zip([8, 9, 9, 10])
+            .map(|(step, bits)| step.delta(bits).to_bits());
+        assert!(deltas.eq([1.0_f32, 2.0, 3.0, 8.0].map(f32::to_bits)));
     }
 
     #[test]

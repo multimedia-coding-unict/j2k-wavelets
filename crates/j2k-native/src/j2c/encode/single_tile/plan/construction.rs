@@ -124,7 +124,7 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
                 reversible,
                 options.reversible_deadzone_quantization,
                 guard_bits,
-                options.irreversible_quantization_scale,
+                options.base_quantization_scale(),
                 options.irreversible_quantization_subband_scales,
             )?;
         }
@@ -136,6 +136,7 @@ impl<'session, 'input> PlanConstruction<'session, 'input> {
             options.irreversible_quantization_subband_scales,
             options.irreversible_quantization_profile.as_deref(),
             component,
+            options.reversible_deadzone_quantization,
         )?;
         Ok(steps)
     }

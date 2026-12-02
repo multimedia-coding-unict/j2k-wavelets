@@ -416,7 +416,7 @@ fn try_step_sizes(
             options.reversible,
             options.reversible_deadzone_quantization,
             guard_bits,
-            options.irreversible_quantization_scale,
+            options.base_quantization_scale(),
             options.irreversible_quantization_subband_scales,
         )?;
     }
@@ -428,6 +428,7 @@ fn try_step_sizes(
         options.irreversible_quantization_subband_scales,
         options.irreversible_quantization_profile.as_deref(),
         component,
+        options.reversible_deadzone_quantization,
     )?;
     Ok(steps)
 }

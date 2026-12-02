@@ -1293,6 +1293,24 @@ fn reversible_deadzone_encodes_multitile() {
 }
 
 #[test]
+fn reversible_deadzone_profile_can_rescue_a_fine_global_scale() {
+    let pixels = gradient_u8(16, 16);
+    for tile_size in [None, Some((8, 8))] {
+        let options = EncodeOptions {
+            num_decomposition_levels: 1,
+            reversible_deadzone_quantization: true,
+            irreversible_quantization_scale: 1.0 / 16_777_216.0,
+            irreversible_quantization_profile: Some(vec![vec![16_777_216.0; 4]]),
+            tile_size,
+            ..Default::default()
+        };
+        let stream = encode(&pixels, 16, 16, 1, 8, false, &options).unwrap();
+        let image = Image::new(&stream, &DecodeSettings::strict()).unwrap();
+        assert_eq!(image.decode_native().unwrap().data, pixels);
+    }
+}
+
+#[test]
 fn reversible_deadzone_rejects_irreversible_wavelet_and_deep_samples() {
     let options = EncodeOptions {
         reversible: false,

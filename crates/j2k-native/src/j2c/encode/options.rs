@@ -24,7 +24,7 @@ pub struct EncodeOptions {
     /// Quantize the reversible 5/3 wavelet coefficients with a deadzone
     /// quantizer instead of carrying them exactly (default: false).
     ///
-    /// Every subband quantizes with the same absolute step, taken from
+    /// By default every subband quantizes with the same absolute step, taken from
     /// `irreversible_quantization_scale`: `1.0` keeps every integer
     /// coefficient exactly (a lossless codestream through the deadzone path),
     /// `2.0` drops the least significant bitplane, and larger scales coarsen
@@ -34,9 +34,9 @@ pub struct EncodeOptions {
     /// different samples.
     ///
     /// This mode requires raw-pixel input with samples of at most 20 bits
-    /// and uses at least two guard bits. Per-component and per-subband step
-    /// multipliers are not supported. A step finer than the 32-bit coded
-    /// bitplane limit is rejected; use a larger scale.
+    /// and uses at least two guard bits. Use
+    /// [`Self::irreversible_quantization_profile`] to weight individual bands.
+    /// A step finer than the 32-bit coded bitplane limit is rejected.
     pub reversible_deadzone_quantization: bool,
     /// Code-block width exponent minus 2 (default: 4, meaning 2^6=64).
     pub code_block_width_exp: u8,
@@ -80,7 +80,7 @@ pub struct EncodeOptions {
     /// Per-subband multipliers applied on top of
     /// `irreversible_quantization_scale`.
     pub irreversible_quantization_subband_scales: IrreversibleQuantizationSubbandScales,
-    /// Optional component-specific irreversible multipliers in QCD/QCC order:
+    /// Optional component-specific deadzone step multipliers in QCD/QCC order:
     /// final LL, then HL/LH/HH from coarsest to finest resolution.
     /// Each component needs exactly `1 + 3 * actual_decomposition_levels` entries.
     /// An active profile multiplies the unrounded nominal step
@@ -94,8 +94,11 @@ pub struct EncodeOptions {
     /// nominal 0.25 step clips to 0.5 without a profile. Active weights 0.99 or
     /// 1.01 are rejected for that band; weight 2 is representable. Weights are
     /// not based on the clipped 0.5 step.
-    /// Raw-pixel irreversible encoding supports this profile; precomputed
-    /// coefficient paths reject it until their metadata contract is extended.
+    /// For raw-pixel 5/3 deadzone encoding, each weight instead multiplies
+    /// the absolute global step, with no implicit guard-bit, orientation, or
+    /// synthesis-norm factor. The rounded step must also fit the coded
+    /// bitplane limit. Lossless quantization and precomputed coefficient
+    /// paths do not accept profiles.
     pub irreversible_quantization_profile: Option<Vec<Vec<f32>>>,
     /// Optional per-component SIZ sampling factors (`XRsiz`, `YRsiz`).
     ///
@@ -425,6 +428,16 @@ pub(super) fn validate_precinct_exponents_for_options(
 }
 
 impl EncodeOptions {
+    pub(super) fn base_quantization_scale(&self) -> f32 {
+        if self.reversible_deadzone_quantization && self.custom_component_step_count() != 0 {
+            // The profile replaces every step. Its products can be representable
+            // even if the unweighted 5/3 scale would exceed the bitplane limit.
+            1.0
+        } else {
+            self.irreversible_quantization_scale
+        }
+    }
+
     pub(super) fn custom_component_step_count(&self) -> usize {
         self.irreversible_quantization_profile
             .as_ref()
@@ -440,8 +453,8 @@ impl EncodeOptions {
         let Some(profile) = &self.irreversible_quantization_profile else {
             return Ok(());
         };
-        if self.reversible {
-            return Err("component quantization profile requires irreversible encoding");
+        if self.reversible_quantization() {
+            return Err("component quantization profile requires deadzone quantization");
         }
         if profile.len() != components {
             return Err("quantization profile component count does not match input");

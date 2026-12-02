@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare rate–distortion points from two wavelet harness output directories."""
+"""Compare rate–distortion points from wavelet harness output directories."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 import math
 import sys
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import cycle, groupby
 from pathlib import Path
 
 
@@ -25,6 +25,8 @@ class Point:
     encode_ms: float | None
     decode_ms: float | None
     timing_runs: int | None
+    weighting: str | None
+    reconstruction: str | None
 
 
 def read_points(root: Path) -> list[Point]:
@@ -41,6 +43,8 @@ def read_points(root: Path) -> list[Point]:
             encode_ms = data.get("encode_ms")
             decode_ms = data.get("decode_ms")
             timing_runs = data.get("timing_runs")
+            weighting = data.get("quantization_weighting")
+            reconstruction = data.get("reconstruction")
             if not math.isfinite(bpp) or bpp <= 0:
                 raise ValueError("bits_per_pixel must be finite and positive")
             if psnr is not None and not math.isfinite(psnr):
@@ -61,7 +65,8 @@ def read_points(root: Path) -> list[Point]:
         image = Path(*parts).as_posix()
         psnr = math.inf if psnr is None else psnr
         points.append(
-            Point(image, mode, run, scale, bpp, psnr, encode_ms, decode_ms, timing_runs)
+            Point(image, mode, run, scale, bpp, psnr, encode_ms, decode_ms, timing_runs,
+                  weighting, reconstruction)
         )
 
     if not points:
@@ -83,9 +88,9 @@ def save_plot(runs: list[tuple[Path, list[Point]]], output: Path) -> None:
     )
     axes = dict(zip(images, grid[:, 0]))
     labels = [root.name or str(root) for root, _ in runs]
-    if labels[0] == labels[1]:
+    if len(set(labels)) != len(labels):
         labels = [str(root) for root, _ in runs]
-    for (_, points), folder, marker in zip(runs, labels, ("o", "s")):
+    for (_, points), folder, marker in zip(runs, labels, cycle(("o", "s", "^", "D"))):
         for (image, mode), group in groupby(points, key=lambda point: (point.image, point.mode)):
             finite = [point for point in group if math.isfinite(point.psnr)]
             label = f"{folder} ({mode})" if mode else folder
@@ -109,13 +114,12 @@ def save_plot(runs: list[tuple[Path, list[Point]]], output: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("first", type=Path, help="first harness output directory")
-    parser.add_argument("second", type=Path, help="second harness output directory")
+    parser.add_argument("directories", type=Path, nargs="+", help="harness output directories")
     parser.add_argument("--plot", type=Path, help="also save a plot (e.g. comparison.svg)")
     args = parser.parse_args()
 
     try:
-        runs = [(root, read_points(root)) for root in (args.first, args.second)]
+        runs = [(root, read_points(root)) for root in args.directories]
         if args.plot:
             save_plot(runs, args.plot)
     except (OSError, ValueError) as exc:
@@ -125,7 +129,7 @@ def main() -> None:
     writer.writerow(
         (
             "directory", "image", "mode", "run", "scale", "bits_per_pixel", "psnr_db",
-            "encode_ms", "decode_ms", "timing_runs",
+            "encode_ms", "decode_ms", "timing_runs", "quantization_weighting", "reconstruction",
         )
     )
     for root, points in runs:
@@ -134,6 +138,7 @@ def main() -> None:
                 (
                     root, point.image, point.mode, point.run, point.scale, point.bpp, point.psnr,
                     point.encode_ms, point.decode_ms, point.timing_runs,
+                    point.weighting, point.reconstruction,
                 )
             )
 

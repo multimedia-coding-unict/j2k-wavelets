@@ -9,8 +9,8 @@ harness/run_harness.sh --sweep --levels 5 path/to/image.png
 `--mode 53` selects reversible 5/3 (the default), `--mode 53d` selects 5/3
 with deadzone quantization, and `--mode 97` selects irreversible 9/7.
 `--sweep` runs `53` and `97`. `--scale` sets the quantization scale for
-`53d` and `97` (default: 1). In `53d`, a scale of 1 keeps the coefficients
-exact, while larger scales coarsen quantization:
+`53d` and `97` (default: 1). With uniform `53d` quantization, a scale of 1
+keeps the coefficients exact, while larger scales coarsen quantization:
 
 ```bash
 harness/run_harness.sh --mode 53d --scale 2 path/to/image.png
@@ -53,14 +53,17 @@ results/image/53/
 The harness captures the staged CPU encoder's coefficients after level shifting
 and any color transform, both before and after quantization. It decodes the resulting
 classic single-tile codestream and checks that `53` and `53d` at scale 1
-reproduce the input samples exactly. `summary.json` records size, bits per
-pixel, quantization mode and scale, whether the samples matched exactly,
-and PSNR in dB across all channels (`null` for an exact match). It also
+reproduce the input samples exactly when the harness ICT is off. `summary.json`
+records size, bits per pixel, quantization mode, weighting and scale, the
+reconstruction rule, whether the samples matched exactly, and PSNR in dB
+across all channels (`null` for an exact match). It also
 records CPU wall time in milliseconds: `encode_ms` measures a separate
 encode without wavelet capture, and `decode_ms` includes codestream parsing
 and native decode. The timings exclude PNG I/O, PSNR calculation, and
 debug output. `--timing-runs N` (default: 1) records `N` in the summary and,
 for `N` greater than 1, reports the median after a warm-up for each operation.
+Use `--summary-only` to save the measurements without the codestream, PNGs,
+or coefficient dumps.
 
 Each map is the size of its component. Resolution 0 is the coarsest LL in the
 top left. Each split places HL to the right of LL, LH below it, and HH to the
@@ -87,40 +90,52 @@ unquantized coefficients or `dtype="<i4"` for quantized coefficients.
 
 ## Comparing rate and distortion
 
-Use `--wavelet-only` with `--mode 53d` and `--mode 97` to hold quantization
-and color processing fixed. Both modes apply the irreversible color transform
-(ICT) to the input pixels before encoding: the codec pairs its own ICT with
+Use `--wavelet-only` with `--mode 53d` and `--mode 97` to compare wavelets
+with the same color input, coder, and quantizer settings. Both modes apply the
+irreversible color transform (ICT) before encoding: the codec pairs its own ICT with
 the irreversible 9/7 wavelet only, so the harness runs the matrix itself and
 stores each centered component biased by 256 as unsigned samples at one extra
 bit of depth. Images with fewer than three channels keep coding their channels
-directly. `--scale` is the same absolute deadzone step in every band, in each
-wavelet's native coefficient units. It must be an exactly representable whole
-number between 1 and `2^bit_depth`. Both modes reconstruct each coefficient as
-the signed bin index times the step, apply the inverse ICT, and clip the
-samples to the source depth. This applies to the harness's `decoded.png`, PSNR,
-and quantized maps; a regular decoder uses the bin midpoint for the 9/7
-codestream. Both modes write PLT packet lengths. The ICT is irreversible, so a
-wavelet-only round trip is not exact: even at a unit step, `summary.json`
-reports the transform's own rounding as a finite PSNR.
+directly. Both modes write PLT packet lengths and share quantization markers
+across components.
+
+By default, the whole-number `--scale` (1 to `2^bit_depth`) is the exact
+deadzone step in every band, and coefficients reconstruct at the bin edge
+(`index × step`). Two independent switches change that setup:
+
+- `--subband-weighted` divides the scale by the L2 norm of each wavelet's
+  synthesis basis in that band. This gives bands with larger pixel-domain
+  gain a finer step. The 5/3 gains use the linearized inverse lifting
+  filters, and steps round to the nearest integer, at least 1. The 9/7
+  steps use the native 9/7 gains in the encoder's coefficient units. Both
+  wavelets signal the rounded steps in QCD.
+- `--midpoint` changes reconstruction without changing the codestream.
+  For a nonzero 9/7 bin it uses the real midpoint. For 5/3 it uses the
+  midpoint of the integers in the bin, with ties toward zero (a positive
+  index of 1 at step 4 reconstructs to 5). Zero stays zero.
+
+The reconstruction choice affects `decoded.png`, PSNR, and the coefficient
+maps. A regular decoder uses midpoint for 9/7 and the native decoder uses
+the bin edge for 5/3. The harness applies the inverse ICT and clips to the
+source depth. The ICT itself introduces rounding even when quantization is
+exact.
+
+`scripts/run/sweep.sh` runs all four weighting/reconstruction combinations
+for both wavelets and writes `comparison.csv` alongside the four variant
+directories. The default input is Kodak #1; `IMAGES=''` selects all Kodak
+PNGs. `SCALES` and `MODES` accept space-separated lists; `MODE` still
+selects a single wavelet. `OUT_DIR` must be a fresh path.
 
 ```bash
-image=.local/test_images/kodak/1.png  # or another PNG
-for mode in 53d 97; do
-    for scale in 4 8 16 32 64; do
-        harness/run_harness.sh --mode "$mode" --wavelet-only --scale "$scale" \
-            --out "results/comparison/$mode/scale-$scale" -- "$image"
-    done
-done
-harness/compare_bpp_psnr.py results/comparison/53d results/comparison/97 > results/comparison.csv
+scripts/run/sweep.sh --summary-only --timing-runs 3
 ```
 
 The comparison script reads `summary.json` files recursively and writes
 the measured points in order of increasing bits per pixel within each
-image and mode. Timing columns are blank for older summaries. Use a fresh
-output directory for a different sweep, and use the same input paths for
-both modes so their per-image results line up. Add `--plot results/comparison.svg`
-with Matplotlib installed to plot PSNR versus bit rate, one panel per image.
-Exact matches are `inf` in the CSV and are left off the plot. Compare PSNR
-at similar measured bit rates as well as at identical steps: the wavelets
-can give different rates at the same step. In the regular modes, `--no-mct`
-alone leaves the usual mode-specific steps and reconstruction rules in place.
+image and mode. Pass each variant directory as a separate argument to compare
+their curves. Add `--plot results/comparison.svg` with Matplotlib installed
+to plot PSNR versus bit rate, one panel per image. Exact matches are `inf`
+in the CSV and are left off the plot. Compare PSNR at matched measured
+bitrates: the same `--scale` can give different rates. In the regular modes,
+`--no-mct` alone leaves the usual mode-specific quantization and reconstruction
+in place.
