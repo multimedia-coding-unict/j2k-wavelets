@@ -1,29 +1,29 @@
 # Lifting: implementing the 5/3 transform
 
-The [5/3 analysis filters](01-introduction.md#convolve-then-downsample)
+The [5/3 analysis filters](01-introduction.md#convolution-and-downsampling)
 compute a five-tap sum for each coarse coefficient and a three-tap sum for
 each detail. Both sums are computed separately from the original samples.
 
-**Lifting** shares work between the two outputs. First, **predict** each odd
-sample from its even neighbors and keep the prediction error as the detail.
-Then **update** each even sample using the two details next to it. Since
-those details are already computed, the five-tap sum reduces to adding a
-correction based on two known values. Without rounding, the coefficients
-are the same as with direct filtering.
+**Lifting** shares work between the two outputs. The **prediction** step
+estimates each odd sample from its even neighbors. The prediction error
+becomes the detail. The **update** step then adjusts each even sample
+using the two details next to it. Since those details are already computed,
+the five-tap sum reduces to adding a correction based on two known values.
+Without rounding, the coefficients are the same as with direct filtering.
 
 The two steps can run in place. Prediction replaces the odd samples with
 details while leaving the even samples intact. Update then replaces the even
 samples with coarse coefficients while leaving the details intact. With
 direct filtering, overwriting an input too early would change later sums.
 
-To undo either step, recompute the correction from the branch that step left
-alone and reverse the operation. This works even when the correction is
-rounded, so JPEG 2000 can keep integer coefficients and still recover the
-original samples exactly.
+Each step leaves one branch alone, so the inverse can recompute the same
+correction from that branch and reverse the operation. This works even when
+the correction is rounded, so JPEG 2000 can keep integer coefficients and
+still recover the original samples exactly.
 
-## Predict and update
+## Prediction and update
 
-Split the signal into even samples \\(e[k]=x[2k]\\) and odd samples
+The signal splits into even samples \\(e[k]=x[2k]\\) and odd samples
 \\(o[k]=x[2k+1]\\). The linear transform modifies one branch at a time:
 
 \\[
@@ -50,15 +50,15 @@ The prediction gives the same three-tap high-pass formula as convolution.
 Substituting the two neighboring details into the update gives the five-tap
 low-pass formula.
 
-For the derivation starting from the taps, see Acharya and Tsai,
+Acharya and Tsai derive these steps from the taps in
 [*JPEG2000 Standard for Image Compression*][acharya-tsai-dwt], § 4.4.4.5,
-pp. 99–101. The worked Le Gall 5/3 example groups the taps by parity into
-a polyphase matrix, then factors it into the predict and update steps.
+pp. 99–101. The worked Le Gall 5/3 example groups the taps by parity into a
+polyphase matrix, then factors it into the predict and update steps.
 
 [acharya-tsai-dwt]: https://doi.org/10.1002/0471653748.ch4
 
-The inverse simply reverses the steps: subtract the update, add back the
-prediction, then interleave the recovered even and odd samples.
+The inverse subtracts the update and then adds back the prediction. The
+recovered even and odd samples are interleaved to reconstruct the line.
 
 JPEG 2000's reversible 5/3 rounds each correction to keep the coefficients
 integer (ITU-T T.800, Annex F.4):
@@ -95,26 +95,30 @@ at an even coordinate and doubled at an odd one.
 
 ## Example: an odd sample above its prediction
 
-Use the [same five samples as the convolution example](01-introduction.md#3-worked-example-analyze-and-reconstruct-a-line):
-\\(x=(2,4,6,12,8)\\) at index 0. Split the line into even samples
-\\(e=(2,6,8)\\) and odd samples \\(o=(4,12)\\).
+This example uses the
+[same five samples as the convolution example][convolution-example]:
+\\(x=(2,4,6,12,8)\\), starting at index 0. The even samples are
+\\(e=(2,6,8)\\), and the odd samples are \\(o=(4,12)\\).
 
-**Analysis (without rounding).** Use the [linear lifting formulas](#predict-and-update)
-to compute the prediction \\(p[k]\\) from the even neighbors. Subtract
-it from the original odd sample \\(o[k]\\) to get the detail \\(d[k]\\).
+[convolution-example]: 01-introduction.md#3-worked-example-analysis-and-reconstruction
+
+**Analysis (without rounding).** The
+[linear lifting formulas](#prediction-and-update) predict each odd sample
+from its even neighbors. The detail \\(d[k]\\) is the original odd sample
+\\(o[k]\\) minus the prediction \\(p[k]\\).
 
 | Odd index \\(2k+1\\) | Prediction \\(p[k]\\) | Detail \\(d[k]\\) |
 |---|---|---|
 | 1 | \\((e[0]+e[1])/2=(2+6)/2=4\\) | \\(d[0]=o[0]-p[0]=4-4=0\\) |
 | 3 | \\((e[1]+e[2])/2=(6+8)/2=7\\) | \\(d[1]=o[1]-p[1]=12-7=5\\) |
 
-Use those details to compute each update correction from \\(d[k-1]\\) and
-\\(d[k]\\). Add the correction to the original even sample \\(e[k]\\) to
-get the coarse coefficient \\(a[k]\\).
+The two adjacent details \\(d[k-1]\\) and \\(d[k]\\) determine the update
+correction. Adding it to the original even sample \\(e[k]\\) gives the
+coarse coefficient \\(a[k]\\).
 
-Reflect at the endpoints, as in convolution: \\(x[-1]=x[1]\\) and
-\\(x[5]=x[3]\\), so the missing details are \\(d[-1]=d[0]=0\\) and
-\\(d[2]=d[1]=5\\).
+As in convolution, reflection at the endpoints makes \\(x[-1]=x[1]\\)
+and \\(x[5]=x[3]\\). The corresponding details are \\(d[-1]=d[0]=0\\)
+and \\(d[2]=d[1]=5\\).
 
 | Even index \\(2k\\) | Update correction | Coarse coefficient \\(a[k]\\) |
 |---|---|---|
@@ -139,9 +143,10 @@ directly: reflection would average that neighbor with itself.
 
 </details>
 
-**Synthesis.** Compute the same update from the details and subtract it
-to recover the evens. Predict from those evens and add the predictions
-back to the details to recover the odds:
+**Synthesis.** The details give the same update correction as before.
+Subtracting it recovers the even samples, which in turn give the same
+predictions. Adding those predictions back to the details recovers the
+odd samples:
 
 \\[
 \begin{aligned}
@@ -150,18 +155,18 @@ o &= (0+(2+6)/2,\;5+(6+8)/2)=(4,12).
 \end{aligned}
 \\]
 
-Interleave the two branches to get \\(\hat{x}=(2,4,6,12,8)\\).
+The two branches interleave to give \\(\hat{x}=(2,4,6,12,8)\\).
 
 **With JPEG 2000 rounding.** Both predictions are already integers, so
 the details stay at \\(d=(0,5)\\). The update corrections round to
 \\((0,1,3)\\), giving \\(a=(2,7,11)\\). Subtracting those corrections
 recovers \\(e=(2,6,8)\\), so the inverse adds back the same predictions.
 
-**Operation count.** For the linear formulas, count one multiplication per
-convolution tap and one division per lifting correction. Each lifting
-correction also takes two additions or subtractions: one to sum the
-neighbors and one to apply the correction. Count the formulas as written,
-including unit taps and repeated endpoint terms.
+**Operation count.** The table counts the operations in the linear formulas
+as written, including unit taps and repeated endpoint terms. Each
+convolution tap takes one multiplication. Each lifting correction takes
+one division and two additions or subtractions: one to sum the neighbors
+and one to apply the correction.
 
 | Pass | Method | Adds/subtracts | Multiplications or divisions | Total |
 |---|---|---:|---:|---:|
@@ -176,4 +181,4 @@ down to 14 additions and 19 multiplications (33 operations).
 The \\(+2\\) in the reversible update adds one operation per coarse
 sample: three extra additions in each direction on this line.
 
-Next: [see how the row and column transforms build an image pyramid](05-image-pyramid.md).
+Next: [From wavelets to image pyramids](05-image-pyramid.md).

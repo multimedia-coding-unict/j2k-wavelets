@@ -12,17 +12,17 @@ adds an opt-in flag, `reversible_deadzone_quantization`.
 
 | Mode | `reversible` | Deadzone flag | Coefficients before block coding |
 |---|---|---|---|
-| 5/3 (original default) | `true` | `false` | Keep each integer |
-| 9/7 (original lossy path) | `false` | `false` | Quantize with band-dependent steps |
-| 5/3 with deadzone (new) | `true` | `true` | Request one absolute step for all bands |
+| 5/3 (original default) | `true` | `false` | Unchanged integers |
+| 9/7 (original lossy path) | `false` | `false` | Quantized with band-dependent steps |
+| 5/3 with deadzone (new) | `true` | `true` | Quantized with one requested absolute step across all bands |
 
 <details class="impl-ref" open>
 <summary>Implementation reference</summary>
 
-Compare [`EncodeOptions` in `source`] with [the new option] in the
-[feature diff]. In the new mode, `irreversible_quantization_scale` is the
-requested absolute step in coefficient units. For 9/7 it still multiplies
-the codec's existing steps.
+The [feature diff] shows how [the new option] extends
+[`EncodeOptions` in `source`]. In the new mode,
+`irreversible_quantization_scale` is the requested absolute step in
+coefficient units. For 9/7 it still multiplies the codec's existing steps.
 
 ```rust,ignore
 let options = j2k_native::EncodeOptions {
@@ -45,8 +45,8 @@ The new flag defaults to `false`. It requires raw pixels with at most
 ## 2. Where the step is used
 
 ```text
-Encode: 5/3 coefficients -> quantize (divide by step) -> bins -> block coder
-Decode: block decoder -> bins -> rescale (multiply by step) -> inverse 5/3
+Encoding: 5/3 coefficients -> division by step -> bins -> block coder
+Decoding: block decoder -> bins -> multiplication by step -> inverse 5/3
 ```
 
 **Before block coding.** The encoder computes the effective step
@@ -100,7 +100,7 @@ choice separately to select the reconstruction rule. The
 
 | Marker | What the fork writes in 5/3 deadzone mode |
 |---|---|
-| COD (coding style default) | Transform `1`: use reversible 5/3 lifting |
+| COD (coding style default) | Transform `1`: reversible 5/3 lifting |
 | QCD (quantization default) / QCC (component override) | Quantization style `2` (scalar expounded): one exponent/mantissa pair per subband |
 
 **Part 1 compatibility.** [JPEG 2000 Part 1] (ITU-T T.800, 06/2019)
@@ -162,6 +162,6 @@ The [step builder] passes each band's range bits and the requested step to
 
 </details>
 
-Next: [compare 5/3 and 9/7 with uniform and weighted steps](04-53-vs-97.md).
+Next: [5/3 vs. 9/7: quantization matters](04-53-vs-97.md).
 
 [JPEG 2000 Part 1]: https://www.itu.int/rec/T-REC-T.800-201906-S/en "ITU-T T.800 (06/2019) / ISO/IEC 15444-1:2019"

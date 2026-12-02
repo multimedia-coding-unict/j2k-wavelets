@@ -42,11 +42,11 @@ a product of two 1D functions:
 
 </details>
 
-## Split only LL to go coarser
+## The next level splits only LL
 
-After level 1, the top-left quadrant holds \\(\mathrm{LL}_1\\). Apply the
-same 2D transform to that band alone to get level 2. The four new subbands
-replace \\(\mathrm{LL}_1\\) in the grid.
+After level 1, the top-left quadrant holds \\(\mathrm{LL}_1\\). Applying
+the same 2D transform to that band alone gives level 2. The four new
+subbands replace \\(\mathrm{LL}_1\\) in the grid.
 
 ```text
   LL₁ split again
@@ -71,13 +71,12 @@ The example uses a reversible 5/3 transform on a 32 × 32 image. In the
 pyramid, gray marks zero detail, blue positive detail, and orange negative
 detail. The approximation \\(\mathrm{LL}_2\\) uses the image's grayscale.
 
-The bands hold coefficients. To see what they contribute to the image,
-we set the bands we leave out to zero and run the inverse transform at
-the original image size:
+Both reconstructions use the inverse transform at the original image
+size, with any omitted bands set to zero.
 
-- **LL₂ only:** zero all the detail bands. The house has a smooth silhouette.
-- **LL₂ + level-2 details:** keep the three level-2 detail bands as well.
-  The roof and walls sharpen even with the level-1 details still at zero.
+- **LL₂ only:** with all detail bands at zero, the house has a smooth silhouette.
+- **LL₂ + level-2 details:** the three level-2 detail bands sharpen the roof
+  and walls, even with the level-1 details still at zero.
 
 With all the original coefficients, the reversible 5/3 transform recovers
 the original image exactly.
@@ -90,4 +89,4 @@ patterns of zeros efficiently in the remaining planes. This saves bits even
 in lossless coding. In the lossy 9/7 path, quantization can turn more small
 coefficients into zeros, saving bits at the cost of some detail.
 
-Next: [see what happens when we quantize the 5/3 coefficients](03-lossy-53.md).
+Next: [Lossy encoding with the 5/3 wavelet](03-lossy-53.md).

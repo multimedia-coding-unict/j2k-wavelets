@@ -1,22 +1,22 @@
 # The 5/3 wavelet
 
-A **wavelet** looks for a change in a small part of a signal. Slide it to
-look in a different place; stretch it to see broader changes. A **scaling
-function** gives a coarser view of the same signal.
+A **wavelet** looks for a change in a small part of a signal. Shifting it
+changes where it looks; stretching it reveals changes over a wider span.
+A **scaling function** gives a coarser view of the same signal.
 
 JPEG 2000 applies this split along image rows and columns. The **5/3** name
 comes from the five weights, or *taps*, in the low-pass analysis filter and
 the three in the high-pass filter. The formulas below use the linear form.
 For lossless coding, JPEG 2000 uses [reversible integer lifting](02-lifting.md).
 
-## 1. Analysis: split coarse structure and detail
+## 1. Analysis: coarse structure and detail
 
 ### The two analysis functions
 
-Join the input samples \\(x[n]\\) with straight lines to get a curve
-\\(f\\), with \\(f(n/2)=x[n]\\). To get a coefficient away from the ends,
-shift an analysis shape by \\(k\\), multiply it by the signal, and
-integrate the product:
+To form the curve \\(f\\), the input samples \\(x[n]\\) are joined by
+straight lines, so \\(f(n/2)=x[n]\\). Away from the ends, each analysis
+shape is shifted by \\(k\\) and multiplied by the signal. The integral of
+that product gives the coefficient:
 
 \\[
 a[k]=\int f(t)\tilde\phi(t-k)\\,dt,
@@ -46,17 +46,17 @@ the wavelet at 1/2.](figures/analysis-functions.svg)
 > \\(x[2k]\\). A wavelet centered at zero would give the same detail
 > coefficients if shifted by \\(k+1/2\\) instead.
 
-### Convolve, then downsample
+### Convolution and downsampling
 
-Write the interpolated signal as a sum of triangular tents, one per
-sample. Each analysis tap is then a signed overlap: integrate the product
-of a unit-height tent and the shifted analysis shape. The two-scale
-equations and a change of variable reduce these integrals to overlaps
-between a tent and an analysis scaling function at the same scale. By
-**biorthogonality**, the overlap is one for matching shifts and zero
+The interpolated signal can be written as a sum of triangular tents, one
+per sample. Each analysis tap measures a signed overlap: the integral of
+the product of a unit-height tent and the shifted analysis shape. The
+two-scale equations and a change of variable reduce these integrals to
+overlaps between a tent and an analysis scaling function at the same scale.
+By **biorthogonality**, the overlap is one for matching shifts and zero
 otherwise. The remaining weights give the short sums used in convolution.
 
-| Analysis filter | Taps (middle weight at offset zero) | Keep |
+| Analysis filter | Taps (middle weight at offset zero) | Retained outputs |
 |---|---|---|
 | Low-pass \\(h\\) | \\(\tfrac18[-1,2,6,2,-1]\\) | Even outputs |
 | High-pass \\(g\\) | \\(\tfrac12[-1,2,-1]\\) | Odd outputs |
@@ -69,13 +69,13 @@ The detail is the odd sample minus the average of its two even
 neighbors. On a straight ramp the odd sample matches that average, so
 the detail is zero.
 
-For more on the connection between wavelet shapes and filters, see
-Vetterli and Kovačević, [*Wavelets and Subband Coding*][wavelets-book],
-§ 4.6.1, especially Example 4.7 on the linear spline.
+Vetterli and Kovačević develop this connection between wavelet shapes and
+filters in [*Wavelets and Subband Coding*][wavelets-book], § 4.6.1,
+especially in the linear spline example (Example 4.7).
 
 [wavelets-book]: https://waveletsandsubbandcoding.org/Repository/VetterliKovacevic95_Manuscript.pdf
 
-## 2. Synthesis: put the signal back together
+## 2. Synthesis: reconstructing the signal
 
 ### The two synthesis functions
 
@@ -88,7 +88,8 @@ coefficients weight wavelet shapes centered between those tents.
 \psi(t)=\phi(2t-1)-\tfrac14\phi(t)-\tfrac14\phi(t-1).
 \\]
 
-Shift each shape into place and add the weighted copies:
+The reconstructed curve is the sum of these weighted shapes, each shifted
+by its index \\(k\\):
 
 \\[
 \hat f(t)=\sum_k a[k]\phi(t-k)+\sum_k d[k]\psi(t-k).
@@ -97,10 +98,11 @@ Shift each shape into place and add the weighted copies:
 The tents connect the coarse values with straight lines. Adding the
 wavelets brings back the original samples at \\(t=n/2\\).
 
-### Upsample, then convolve
+### Upsampling and convolution
 
-For the 5/3 synthesis taps, evaluate \\(\phi\\) and \\(\psi\\) at half-step
-intervals on the original sample grid. The dots below mark those heights.
+The 5/3 synthesis taps are the values of \\(\phi\\) and \\(\psi\\) at
+half-step intervals on the original sample grid. The dots below mark
+those values.
 
 ![The two synthesis functions with dots marking their filter
 taps.](figures/synthesis-functions.svg)
@@ -110,24 +112,25 @@ taps.](figures/synthesis-functions.svg)
 | Low-pass \\(p\\) | \\(\tfrac12[1,2,1]\\) |
 | High-pass \\(q\\) | \\(\tfrac18[-1,-2,6,-2,-1]\\) |
 
-Put the coarse coefficients at even positions in \\(A\\) and the details
-at odd positions in \\(D\\). Fill the gaps in each sequence with zeros,
-filter each sequence, and add the results:
+Upsampling places the coarse coefficients at even positions in \\(A\\)
+and the details at odd positions in \\(D\\), with zeros in the gaps. The
+two filtered sequences add up to the reconstructed samples:
 
 \\[
 \hat x[n]=(p\ast A)[n]+(q\ast D)[n].
 \\]
 
-## 3. Worked example: analyze and reconstruct a line
+## 3. Worked example: analysis and reconstruction
 
-Start with \\(x=(2,4,6,12,8)\\) at index 0. When a filter reaches past an
-endpoint, reflect the line there. On the left this gives \\(x[-1]=4\\)
-and \\(x[-2]=6\\); on the right, \\(x[5]=12\\) and \\(x[6]=6\\).
+The example starts at index 0 with \\(x=(2,4,6,12,8)\\). When a filter
+reaches past an endpoint, the line is reflected there. On the left this
+gives \\(x[-1]=4\\) and \\(x[-2]=6\\); on the right, \\(x[5]=12\\) and
+\\(x[6]=6\\).
 
-**Analysis.** Center the five low-pass taps at each even index and the
-three high-pass taps at each odd index. Write each weighted sum as a dot
-product: the tap vector on the left and the sample window on the right.
-The taps are symmetric, so read each window from left to right.
+**Analysis.** The five low-pass taps are centered at each even index and
+the three high-pass taps at each odd index. Each coefficient is a dot
+product of the tap vector and the sample window. The taps are symmetric,
+so the table lists the samples in each window from left to right.
 
 | Center in \\(x\\) | Coefficient | Taps · samples |
 |---|---|---|
@@ -140,11 +143,11 @@ The taps are symmetric, so read each window from left to right.
 The detail at index 3 is \\(12-(6+8)/2=5\\): the sample is 5 above
 the average of its neighbors.
 
-**Synthesis.** Put the coarse values back at even positions and the
-details at odd positions: \\(A=(2,0,29/4,0,21/2)\\) and
-\\(D=(0,0,0,5,0)\\). Reflect both sequences at the endpoints, so
-\\(D[5]=D[3]=5\\). Center both synthesis filters at each index, take
-their dot products with the corresponding windows, and add the results.
+**Synthesis.** The coarse values go back at even positions and the details
+at odd positions: \\(A=(2,0,29/4,0,21/2)\\) and \\(D=(0,0,0,5,0)\\).
+Reflection extends both sequences at the endpoints, so \\(D[5]=D[3]=5\\).
+Both filters are centered at each index, and the sum of their dot products
+with the corresponding windows gives the reconstructed sample.
 
 For example, at index 1 the low-pass filter sees \\(A[0]=2\\),
 \\(A[1]=0\\), and \\(A[2]=29/4\\). The two side taps each have weight
@@ -158,4 +161,4 @@ For example, at index 1 the low-pass filter sees \\(A[0]=2\\),
 | 3 | \\(\tfrac12[1,2,1]\cdot(29/4,0,21/2)=71/8\\) | \\(\tfrac18[-1,-2,6,-2,-1]\cdot(0,0,5,0,5)=25/8\\) | \\(12\\) |
 | 4 | \\(\tfrac12[1,2,1]\cdot(0,21/2,0)=21/2\\) | \\(\tfrac18[-1,-2,6,-2,-1]\cdot(0,5,0,5,0)=-5/2\\) | \\(8\\) |
 
-Next: [see how lifting factors the filters into predict and update steps](02-lifting.md).
+Next: [Lifting: implementing the 5/3 transform](02-lifting.md).
