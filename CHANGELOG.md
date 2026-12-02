@@ -66,6 +66,9 @@ To add an entry, see [the changelog guide](contributor-book/documentation.md#cha
   pyramids before and after quantization as grayscale PNG maps and raw samples.
   It also writes combined component maps and a quantization difference image.
 
+- The wavelet harness can sweep 9/7 quantization scales and compare two
+  result folders by bits per pixel and PSNR, with optional plots.
+
 - **Breaking:** `j2k_native::EncodeOptions` has a new public field,
   `reversible_deadzone_quantization`, which enables deadzone quantization
   with the 5/3 wavelet. Struct literals must set the field or start from

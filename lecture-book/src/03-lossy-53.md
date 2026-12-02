@@ -162,6 +162,6 @@ The [step builder] passes each band's range bits and the requested step to
 
 </details>
 
-Next: [where the subbands sit in an image pyramid](05-image-pyramid.md).
+Next: [compare quantized 5/3 with the standard lossy 9/7 path](04-53-vs-97.md).
 
 [JPEG 2000 Part 1]: https://www.itu.int/rec/T-REC-T.800-201906-S/en "ITU-T T.800 (06/2019) / ISO/IEC 15444-1:2019"

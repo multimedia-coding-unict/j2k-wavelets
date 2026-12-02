@@ -79,3 +79,31 @@ unquantized 32-bit floats; the `.i32le` files store signed 32-bit quantizer
 outputs. Both are little-endian and row-major with no header. To load a plane
 in NumPy, use `np.fromfile(path, dtype="<f4").reshape(height, width)` for
 unquantized coefficients or `dtype="<i4"` for quantized coefficients.
+
+## Comparing rate and distortion
+
+Sweep scales 1, 2, 4, 8, 16, and 32 with 9/7 and quantized 5/3 on the same
+image. Use `--no-mct` on both runs to keep the color channels the same:
+
+```bash
+image=.local/test_images/kodak/1.png  # or another PNG
+OUT_DIR=results/9-7 harness/97_sweep.sh --no-mct -- "$image"
+for scale in 1 2 4 8 16 32; do
+    harness/run_harness.sh --mode 53d --no-mct --scale "$scale" \
+        --out "results/5-3-deadzone/scale-$scale" -- "$image"
+done
+harness/compare_bpp_psnr.py results/5-3-deadzone results/9-7 > results/comparison.csv
+```
+
+By default, `97_sweep.sh` uses the Kodak image shown above and writes under
+`.local/results/kodak01-97`. It also accepts multiple PNGs or input directories
+and `--levels N`. Use a fresh `OUT_DIR` for a different set of inputs.
+
+The comparison script reads `summary.json` files recursively and writes
+the measured points in order of increasing bits per pixel within each
+image and mode. Use the same input paths for both sweeps so their per-image
+results line up. Add `--plot results/comparison.svg` with Matplotlib installed
+to plot one panel per image. Exact matches are `inf` in the CSV and are left
+off the plot. Compare PSNR at similar measured bit rates: the scale is an
+absolute step for `53d` and a multiplier for `97`, so equal scales do not
+give equal rates.
